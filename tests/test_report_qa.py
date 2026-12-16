@@ -132,3 +132,29 @@ def test_malformed_request_bodies_are_rejected_cleanly(client, configured_llm, b
 def test_non_string_question_is_rejected(client, configured_llm):
     response = client.post('/report/svc.json/ask', json={'question': ['a', 'b']})
     assert response.status_code == 400
+
+
+def test_form_encoded_post_is_rejected(client, configured_llm, monkeypatch):
+    """A plain HTML form can be posted cross-site, so only JSON bodies are accepted."""
+    def explode(self, messages):
+        raise AssertionError("a forged form post must not reach the model")
+
+    monkeypatch.setattr(qa.LLMClient, 'complete', explode)
+
+    response = client.post('/report/svc.json/ask', data={'question': 'hi'})
+    assert response.status_code == 415
+
+
+def test_cross_origin_json_post_is_rejected(client, configured_llm):
+    response = client.post('/report/svc.json/ask', json={'question': 'hi'},
+                           headers={'Origin': 'http://evil.example'})
+    assert response.status_code == 415
+
+
+def test_same_origin_json_post_is_accepted(client, configured_llm, monkeypatch):
+    monkeypatch.setattr(qa.LLMClient, 'complete', lambda self, messages: "fine")
+
+    response = client.post('/report/svc.json/ask', json={'question': 'hi'},
+                           headers={'Origin': 'http://localhost'})
+
+    assert response.status_code == 200

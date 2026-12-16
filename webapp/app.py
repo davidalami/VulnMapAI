@@ -89,6 +89,27 @@ def serve_report(filename):
     return render_template("report_template.html", **kwargs)
 
 
+def _is_trusted_json_request() -> bool:
+    """
+    Checks that a POST is a same-origin JSON request, which is what makes CSRF impossible here.
+
+    A cross-site page cannot send 'application/json' without a CORS preflight this app never approves, so
+    requiring the JSON content type already blocks forged form posts; the Origin check rejects the case
+    where a browser sends one anyway.
+
+    Returns:
+        bool: True when the body is JSON and the Origin, if sent, matches this host.
+    """
+    if not request.is_json:
+        return False
+
+    origin = request.headers.get('Origin')
+    if origin is None:
+        # No Origin: not a browser cross-site request (curl, a test client). The JSON check still applies.
+        return True
+    return origin.rstrip('/') == request.host_url.rstrip('/')
+
+
 @app.route('/report/<path:filename>/ask', methods=['POST'])
 def ask_report_question(filename):
     """
@@ -106,7 +127,10 @@ def ask_report_question(filename):
     except (OSError, ValueError):
         return jsonify({'error': 'Report not found.'}), 404
 
-    payload = request.get_json(silent=True) or request.form
+    if not _is_trusted_json_request():
+        return jsonify({'error': 'Expected a same-origin JSON request.'}), 415
+
+    payload = request.get_json(silent=True)
     # A JSON body could be a list or scalar; only a mapping can carry a 'question'.
     question = payload.get('question', '') if hasattr(payload, 'get') else ''
 
