@@ -13,7 +13,9 @@
             <h2 class="header">Discovery summary:</h2>
             <div class="divider"></div>
             <div class="section">
-                <p>{{ exploits|join("<br>") }}</p>
+                {% for exploit in exploit_lines(exploits) %}
+                    <p>{{ exploit }}</p>
+                {% endfor %}
                 <p>{{ discoveries }}</p>
             </div>
         </div>
@@ -21,7 +23,7 @@
         <div class="section">
             <h2 class="header">Attack Advice:</h2>
             <div class="divider"></div>
-            <p>{{ advise }}</p>
+            <p style="white-space: pre-wrap;">{{ advise }}</p>
         </div>
 
         <div class="section">
@@ -33,9 +35,92 @@
                 {% endfor %}
             </p>
         </div>
+
+        <div class="section">
+            <h2 class="header">Ask about this report:</h2>
+            <div class="divider"></div>
+            <form id="question-form" class="section">
+                <div class="input-field">
+                    <textarea id="question" name="question" class="materialize-textarea" rows="3"
+                              placeholder="e.g. Which service is most likely to give remote code execution, and why?"
+                              required></textarea>
+                    <label for="question">Your question</label>
+                </div>
+                <button class="btn waves-effect waves-light" type="submit" id="ask-button">
+                    Ask
+                </button>
+                <p class="grey-text" id="question-status" role="status" hidden></p>
+            </form>
+            <div class="card" id="answer-card" hidden>
+                <div class="card-content">
+                    <span class="card-title">Answer</span>
+                    <p id="answer-text" style="white-space: pre-wrap;"></p>
+                </div>
+            </div>
+        </div>
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>
+    <script>
+        const form = document.getElementById('question-form');
+        const questionInput = document.getElementById('question');
+        const askButton = document.getElementById('ask-button');
+        const statusLine = document.getElementById('question-status');
+        const answerCard = document.getElementById('answer-card');
+        const answerText = document.getElementById('answer-text');
+
+        // Relative URL, so it resolves against whatever report name this page was served for.
+        const endpoint = window.location.pathname.replace(/\/$/, '') + '/ask';
+
+        function setStatus(message, isError) {
+            statusLine.textContent = message;
+            statusLine.classList.toggle('red-text', Boolean(isError));
+            statusLine.classList.toggle('grey-text', !isError);
+            statusLine.hidden = !message;
+        }
+
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const question = questionInput.value.trim();
+            if (!question) {
+                setStatus('Please enter a question.', true);
+                return;
+            }
+
+            askButton.disabled = true;
+            setStatus('Thinking...', false);
+
+            try {
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({question: question}),
+                });
+                const payload = await response.json().catch(() => ({}));
+
+                if (!response.ok) {
+                    setStatus(payload.error || 'The question could not be answered.', true);
+                    answerCard.hidden = true;
+                    return;
+                }
+
+                // textContent, not innerHTML: the answer is model output and must never be parsed as HTML.
+                answerText.textContent = payload.answer || '';
+                answerCard.hidden = false;
+                setStatus('', false);
+            } catch (error) {
+                setStatus('Could not reach the server; please try again.', true);
+                answerCard.hidden = true;
+            } finally {
+                askButton.disabled = false;
+            }
+        });
+
+        // Materialize may be unavailable (offline CDN); the form still works without auto-resize.
+        if (window.M) {
+            M.textareaAutoResize(questionInput);
+        }
+    </script>
 </body>
 
 </html>

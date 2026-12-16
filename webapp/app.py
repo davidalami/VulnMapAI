@@ -1,16 +1,61 @@
-import os
 import json
+import os
+from pathlib import Path
 
 from flask import (
     Flask,
+    jsonify,
     render_template,
+    request,
 )
 
+from advising.qa import ReportQuestionAnswerer, ReportQuestionError, exploit_lines
 from config import REPORT_DIR
 
 app = Flask(__name__)
 
 app.config['REPORT_FOLDER'] = str(REPORT_DIR.absolute())
+
+# Reports are rendered from JSON written by the scanner, so the templates get a small normalizing helper
+# rather than duplicating the exploits-shape handling in Jinja.
+app.jinja_env.globals['exploit_lines'] = exploit_lines
+
+
+def _report_path(filename: str) -> Path:
+    """
+    Resolves a report filename inside the report folder.
+
+    Report names come straight from the URL, so the resolved path is checked to still live in the report
+    folder: without that, '/report/../../etc/passwd' style names would escape it.
+
+    Args:
+        filename (str): The report filename as requested.
+
+    Returns:
+        Path: The report path, guaranteed to be inside the report folder.
+
+    Raises:
+        FileNotFoundError: If the name is not a file directly inside the report folder.
+    """
+    folder = Path(app.config['REPORT_FOLDER']).resolve()
+    candidate = (folder / filename).resolve()
+
+    if candidate.parent != folder or candidate.suffix != '.json' or not candidate.is_file():
+        raise FileNotFoundError(filename)
+    return candidate
+
+
+def _load_report(filename: str) -> dict:
+    """
+    Reads and parses one report file from the report folder.
+
+    Args:
+        filename (str): The report filename as requested.
+
+    Returns:
+        dict: The report payload.
+    """
+    return json.loads(_report_path(filename).read_text())
 
 
 @app.route('/')
@@ -28,16 +73,50 @@ def index():
     return render_template("index.html", files=files)
 
 
-@app.route('/report/<filename>')
+@app.route('/report/<path:filename>')
 def serve_report(filename):
     """
     Serves a specific report file from the configured report directory.
 
     Returns:
-        The requested report file.
+        The rendered report page, or a 404 when the name does not name a report in the report folder.
     """
-    kwargs = json.load(open(os.path.join(app.config['REPORT_FOLDER'], filename)))
+    try:
+        kwargs = _load_report(filename)
+    except (OSError, ValueError):
+        return "Report not found.", 404
+
     return render_template("report_template.html", **kwargs)
+
+
+@app.route('/report/<path:filename>/ask', methods=['POST'])
+def ask_report_question(filename):
+    """
+    Answers a question about one report and returns the answer as JSON for in-page display.
+
+    The report is re-read from disk rather than accepted from the request, so the model only sees scan
+    output this server generated. Answers are returned as plain text in JSON, which lets the browser
+    insert them without the risk of executing model-produced markup.
+
+    Returns:
+        Response: {'answer': str} on success, or {'error': str} with a 4xx/5xx status.
+    """
+    try:
+        report = _load_report(filename)
+    except (OSError, ValueError):
+        return jsonify({'error': 'Report not found.'}), 404
+
+    payload = request.get_json(silent=True) or request.form
+    # A JSON body could be a list or scalar; only a mapping can carry a 'question'.
+    question = payload.get('question', '') if hasattr(payload, 'get') else ''
+
+    answerer = ReportQuestionAnswerer(report)
+    try:
+        answer = answerer.answer(question)
+    except ReportQuestionError as error:
+        return jsonify({'error': str(error)}), error.status
+
+    return jsonify({'answer': answer})
 
 
 if __name__ == '__main__':
