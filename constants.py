@@ -16,6 +16,63 @@ class ReportQaConstants:
     REQUEST_TIMEOUT = 60  # seconds; a person waiting on a form gets a prompt failure, not a 3-minute stall
 
 
+class AttackModeConstants:
+    # Scope
+    SCOPE_REQUIRED = "Interactive mode needs at least one in-scope CIDR or IP address (e.g. 10.10.10.0/24)."
+    INVALID_SCOPE_ENTRY = "'{entry}' is not a valid CIDR range or IP address."
+    EMPTY_TARGET = "No target was given."
+    HOSTNAME_NOT_ALLOWED = ("'{host}' is not an IP address. Hostnames are not accepted because resolving "
+                            "them could point outside the authorized scope.")
+    SCOPE_LINE = "Authorized scope: {scope}"
+    UNBOUNDED_SCOPE = ("Scope {scope} authorizes every address. Re-run with a narrower scope for a real "
+                       "assessment.")
+
+    # Planning
+    EMPTY_MODEL_REPLY = "The planner returned an empty reply."
+    UNPARSEABLE_MODEL_REPLY = "The planner reply was not a JSON action I could understand."
+    UNSUPPORTED_ACTION = "'{action}' is not a supported action."
+    MISSING_TARGET = "The '{action}' action needs a host."
+    MISSING_PORT = "The '{action}' action needs a port."
+    MISSING_MODULE = "The 'run_exploit' action needs a module path."
+    LLM_FAILED = "The planner could not be reached; no action was taken."
+    PLAN_HEADER = "Proposed action: {description}"
+    PLAN_REASONING = "Planner reasoning: {message}"
+    NO_MESSAGE = "(none given)"
+
+    # Policy
+    OUT_OF_SCOPE = "{host} is outside the authorized scope ({scope}); refusing."
+    NO_MODULES_AUTHORIZED = ("Active exploitation is not authorized. Re-run with --authorize-module "
+                            "<module/path> to permit execution.")
+    MODULE_NOT_AUTHORIZED = ("Module '{module}' is not authorized. Only modules named with "
+                            "--authorize-module may run.")
+    AUTHORIZED_MODULES = "Authorized modules: {modules}"
+    NO_AUTHORIZED_MODULES = "Authorized modules: none (recon and suggestions only)"
+    AUTO_APPROVE_ON = "Confirmation: off (--auto-approve); scope and module authorization still apply"
+    AUTO_APPROVE_OFF = "Confirmation: on (each action is shown before it runs)"
+
+    # Execution
+    SCAN_STARTED = "Scanning {host} for the {count} most common ports..."
+    SCAN_EMPTY = "No open ports were found on {host}."
+    SCAN_FOUND = "Found {count} open port(s) on {host}."
+    SUGGEST_UNKNOWN_SERVICE = "No discovery data for {host}:{port}; scan that host first."
+    SUGGEST_NONE = "No candidate modules matched the discovered service on {host}:{port}."
+    RUN_RESULT = "{module} -> {outcome}"
+    RUN_NO_SESSION = "{module} produced no session against {host}:{port}."
+    RUN_UNKNOWN_SERVICE = ("No discovery data for {host}:{port}; scan that host before running a module.")
+    MODULE_NOT_VERSION_CONFIRMED = ("Refusing to run '{module}' against {host}:{port}: the discovered "
+                                    "version does not confirm this module applies.")
+
+    # Confirmation
+    CONFIRM_PROMPT = "Run this action? [y/N] "
+    DECLINED = "Declined; the action was not run."
+
+    # Loop
+    EXIT_HINT = "Type 'exit' to leave interactive mode."
+    INTERACTIVE_BANNER = ("Interactive attack mode. Every action is checked against the scope above; "
+                          "in-scope actions can be declined before they run.")
+    FINISHED = "Assessment finished."
+
+
 class ExploitManagerConstants:
     START_MSF = "Starting MSF..."
     MSF_SUCCESSFUL = "MSF successfully started."

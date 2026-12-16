@@ -78,6 +78,40 @@ using only the report you are looking at as context, so nothing about your scan 
 that one configured endpoint. If no LLM is configured the form reports that Q&A is unavailable and the
 report itself still renders normally.
 
+#### Interactive attack mode
+Instead of one batch pass, you can drive the assessment in natural language while keeping control of
+what actually runs:
+```
+python main.py --interactive --scope 10.10.10.0/24
+```
+Then just describe what you want:
+```
+attack> scan the box
+attack> what did you find?
+attack> list exploits for 10.10.10.5:21
+attack> run the proftpd module
+```
+
+How the safety model works:
+
+- **You define the scope, not the model.** `--scope` is required and accepts CIDRs/IPs (repeatable).
+  Every action is checked against it, and anything outside it is refused outright rather than offered
+  for confirmation. Hostnames are rejected because a DNS lookup could point outside the scope.
+- **The model only proposes.** Its reply must be one JSON action from a closed vocabulary
+  (`scan`, `suggest_exploits`, `run_exploit`, `summarize`, `finish`). There is no free-form command and
+  no shell is ever built, so a prompt injection can at worst produce a refusal.
+- **Every action passes a deterministic policy.** The executor re-checks the policy itself before acting,
+  so the guarantee does not depend on the caller.
+- **Execution stays opt-in.** `run_exploit` only works for modules you named with `--authorize-module`,
+  the discovered version must confirm the module applies, and by default each action is shown for a
+  `y/N` confirmation (default is No).
+- **`--auto-approve`** skips the confirmation prompt for in-scope actions. The scope and the module
+  allowlist are still enforced, because those are authorizations you gave up front.
+
+```
+python main.py --interactive --scope 10.10.10.0/24 --authorize-module unix/ftp/proftpd_modcopy_exec
+```
+
 ## Support
 If you find any bugs or have feature requests, please open an issue detailing the bug or feature.
 
