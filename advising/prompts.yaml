@@ -15,6 +15,21 @@ advise_attack_prompt:
     Here is the result of nmap discovery:
     `{discovery_result}`
 
+answer_report_question_prompt:
+  system: |
+    You answer questions about a single penetration-test report that was produced in lawful, consensual
+    circumstances, namely a penetration testing lab.
+
+    Answer using only the report provided below. If the report does not contain the answer, say what is
+    missing instead of guessing. Be concise and concrete: cite the host, port, service, version, or exploit
+    path the question is about when the report includes it. Answer in plain text; short Markdown lists are
+    fine, but do not repeat the whole report back to the user.
+  user: |
+    Here is the report:
+    `{report_context}`
+
+    Question: `{question}`
+
 summarize_discoveries_prompt:
   system: |
     Please summarize the key discoveries from the provided security scan data in the number of sentences proportional to the number of sentences in the nmap discovery result.

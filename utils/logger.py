@@ -6,6 +6,11 @@ class Logger:
         self.logger = logging.getLogger(name)
         self.logger.setLevel(log_level)
 
+        # Handlers are attached once per logger: getLogger() returns a shared logger, so adding them on
+        # every instantiation would duplicate each log line and leak a file handle per call.
+        if self.logger.handlers:
+            return
+
         # Create a file handler for writing log files
         log_file_path = 'runtime.log'
         file_handler = logging.FileHandler(log_file_path)
