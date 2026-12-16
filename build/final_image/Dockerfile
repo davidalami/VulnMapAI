@@ -4,6 +4,7 @@ FROM quantumcrack/vulnmapai-base:0.1 as base
 # Copy scripts into the container
 WORKDIR /app
 COPY advising ./advising
+COPY attack ./attack
 COPY exploit ./exploit
 COPY orchestration ./orchestration
 COPY recon ./recon

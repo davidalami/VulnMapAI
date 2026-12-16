@@ -1,5 +1,6 @@
 import json
 import multiprocessing
+import queue
 import time
 from typing import List, Dict
 from utils.logger import Logger
@@ -17,7 +18,10 @@ class NetworkScanner:
         self.target_subnets = target_subnets
         self.top_ports = top_ports
         self.ports = NetworkScanner._load_common_ports(COMMON_PORTS)
-        self.results_queue = multiprocessing.Queue()
+        # Created per scan rather than here: a multiprocessing.Queue holds pipe and semaphore handles, so
+        # one per instance would leak descriptors across a long-lived process that builds a scanner per
+        # scan (interactive mode does exactly that).
+        self.results_queue = None
         self.logger = Logger(__name__).get_logger()
 
     @staticmethod
@@ -51,16 +55,19 @@ class NetworkScanner:
 
     def scan_range(self, subnet_address: str, start_port: int, end_port: int):
         """
-        Scans a range of ports on a subnet.
+        Scans a half-open range of port indexes on a subnet.
 
         Args:
             subnet_address (str): The address of the subnet to be scanned.
-            start_port (int): The starting port number.
-            end_port (int): The ending port number.
+            start_port (int): The first port index, inclusive.
+            end_port (int): The last port index, exclusive.
         """
+        if end_port <= start_port:
+            return
+
         self.logger.info(f"Scanning range {start_port}-{end_port} on subnet {subnet_address}")
         port_scanner = nmap.PortScanner()
-        ports_enumeration = ",".join(self.ports[start_port:end_port + 1])
+        ports_enumeration = ",".join(self.ports[start_port:end_port])
         port_scanner.scan(hosts=subnet_address, arguments='-sV -T3 -sT --script=discovery -p' + ports_enumeration)
 
         for scanned_host in port_scanner.all_hosts():
@@ -74,23 +81,50 @@ class NetworkScanner:
                     if port_info:
                         self.results_queue.put(port_info)
 
-    def _create_processes(self, subnet_address: str, cpu_count: int, port_range: int, last_port: int) -> List:
+    @staticmethod
+    def _port_ranges(total_ports: int, chunk_count: int) -> List[tuple]:
         """
-        Creates and starts a list of processes to scan a subnet.
+        Splits the first `total_ports` port indexes into at most `chunk_count` half-open ranges.
+
+        The split is exact: every index appears once, so the number of ports scanned matches what was
+        asked for. The previous arithmetic used a floor division (which gave an empty range per process
+        when total_ports < chunk_count) and an inclusive end (which scanned one extra port).
+
+        Args:
+            total_ports (int): How many of the most common ports to cover.
+            chunk_count (int): How many processes to spread them over.
+
+        Returns:
+            list: (start, end) index pairs, end exclusive, with empty ranges dropped.
+        """
+        if total_ports <= 0 or chunk_count <= 0:
+            return []
+
+        chunk_count = min(chunk_count, total_ports)
+        base, remainder = divmod(total_ports, chunk_count)
+
+        ranges = []
+        start = 0
+        for i in range(chunk_count):
+            size = base + (1 if i < remainder else 0)
+            if size:
+                ranges.append((start, start + size))
+            start += size
+        return ranges
+
+    def _create_processes(self, subnet_address: str, port_ranges: List[tuple]) -> List:
+        """
+        Creates and starts one process per port range.
 
         Args:
             subnet_address (str): The address of the subnet to be scanned.
-            cpu_count (int): Number of CPU cores available.
-            port_range (int): Range of ports to be scanned per process.
-            last_port (int): The last port in the range to be scanned.
+            port_ranges (list): (start, end) index pairs, end exclusive.
 
         Returns:
             list: List of created and started multiprocessing.Process objects.
         """
         processes = []
-        for i in range(cpu_count):
-            start_port = i * port_range
-            end_port = (i + 1) * port_range if i < cpu_count - 1 else last_port
+        for start_port, end_port in port_ranges:
             p = multiprocessing.Process(target=self.scan_range, args=(subnet_address, start_port, end_port))
             processes.append(p)
             p.start()
@@ -100,6 +134,10 @@ class NetworkScanner:
         """
         Yields results from the results_queue as they become available.
 
+        Queue.empty() is unreliable for multiprocessing queues: a child can have written a result that is
+        still in the pipe when empty() reports True. Draining with a short timed get() instead means a
+        result produced just before a process exits is still delivered rather than silently dropped.
+
         Args:
             processes (list): List of multiprocessing.Process objects.
 
@@ -107,29 +145,79 @@ class NetworkScanner:
             dict: Port information dictionary from the results_queue.
         """
         while processes:
-            while not self.results_queue.empty():
-                yield self.results_queue.get()
+            for result in self._drain_queue():
+                yield result
 
             for p in processes[:]:
                 if not p.is_alive():
                     processes.remove(p)
-                    while not self.results_queue.empty():
-                        yield self.results_queue.get()
+                    for result in self._drain_queue():
+                        yield result
 
-            time.sleep(1)
+            if processes:
+                time.sleep(1)
+
+        # Final drain: children have exited, but their last writes may still be in flight.
+        for result in self._drain_queue():
+            yield result
+
+    def _drain_queue(self, timeout: float = 0.2) -> List[Dict]:
+        """
+        Collects everything currently readable from the results queue.
+
+        Args:
+            timeout (float): How long to wait for a first item before deciding the queue is quiet.
+
+        Returns:
+            list: The items read.
+        """
+        if self.results_queue is None:
+            return []
+
+        items = []
+        try:
+            while True:
+                items.append(self.results_queue.get(timeout=timeout))
+        except queue.Empty:
+            pass
+
+        # Keep reading without waiting while items are still arriving.
+        while True:
+            try:
+                items.append(self.results_queue.get_nowait())
+            except queue.Empty:
+                break
+        return items
 
     def execute_scan(self) -> Dict:
         """
-        Executes the scanning, evently distributing the ports to be scanned among CPU cores.
+        Executes the scanning, evenly distributing the ports to be scanned among CPU cores.
 
         Yields:
             dict: Port information dictionary from the results_queue.
         """
         cpu_count = multiprocessing.cpu_count()
-        port_range = self.top_ports // cpu_count
+        port_ranges = self._port_ranges(self.top_ports, cpu_count)
 
-        self.logger.info(f"Starting the scanning process with {cpu_count} processes for {self.top_ports} most common ports")
+        self.logger.info(f"Starting the scanning process with {len(port_ranges)} processes "
+                         f"for {self.top_ports} most common ports")
 
         for subnet_address in self.target_subnets:
-            processes = self._create_processes(subnet_address, cpu_count, port_range, self.top_ports)
-            yield from self._yield_results(processes)
+            # A fresh queue per subnet, closed and joined afterwards so its descriptors and feeder thread
+            # are released; otherwise every scan in a long session would leak them.
+            self.results_queue = multiprocessing.Queue()
+            try:
+                processes = self._create_processes(subnet_address, port_ranges)
+                yield from self._yield_results(processes)
+            finally:
+                self._close_queue()
+
+    def _close_queue(self) -> None:
+        """
+        Releases the current results queue, if one exists.
+        """
+        if self.results_queue is None:
+            return
+        self.results_queue.close()
+        self.results_queue.join_thread()
+        self.results_queue = None
