@@ -128,6 +128,16 @@ How the safety model works:
 python main.py --interactive --scope 10.10.10.0/24 --authorize-module unix/ftp/proftpd_modcopy_exec
 ```
 
+#### Use from a coding agent
+
+Claude Code, Cursor, and Codex can run a scan or an interactive assessment without you typing the commands. From this repo, or from another project:
+
+```bash
+npx skills add davidalami/VulnMapAI
+```
+
+Agents working in this checkout also read [AGENTS.md](AGENTS.md). The default skill is a batch scan that writes `report/*.json`. The interactive loop is a separate skill and waits for confirmation before each network action.
+
 ## Support
 If you find any bugs or have feature requests, please open an issue detailing the bug or feature.
 
