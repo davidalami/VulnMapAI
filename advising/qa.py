@@ -2,6 +2,7 @@ import json
 from typing import Any, Dict
 
 from advising.llm import LLMClient, LLMConfigurationError, LLMRequestError, load_prompts
+from advising.retrieval import format_evidence
 from utils.logger import Logger
 from constants import ReportQaConstants
 
@@ -49,6 +50,8 @@ def build_report_context(report: Dict[str, Any]) -> str:
     """
     sections = [
         ("Report title", report.get('title') or "unknown"),
+        # Near the top so a long raw scan cannot push the citations past the context cap.
+        ("Evidence", format_evidence(report.get('evidence'))),
         ("Discovery summary", report.get('discoveries') or "unavailable"),
         ("Attack advice", report.get('advise') or "unavailable"),
         ("Exploit candidates", "\n".join(exploit_lines(report.get('exploits'))) or "none"),

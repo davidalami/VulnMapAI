@@ -6,6 +6,32 @@ class AdvisorConstants:
     HTML_REPORT = "Preparing the HTML report."
     LLM_REQUEST_FAILED = "LLM request failed; this section is unavailable (see logs)."
 
+
+class RetrievalConstants:
+    """Caps and copy for advisory lookup. No API key is required; NVD calls stay inside the public quota."""
+
+    EMPTY = "none"
+    NO_EVIDENCE = "No authoritative record was retrieved for this service."
+    # Required by NIST whenever an application calls the NVD API.
+    NVD_NOTICE = ("This product uses data from the NVD API but is not endorsed or certified by the NVD.")
+    MAX_CVE_IDS = 3
+    MAX_RECORDS = 8
+    MAX_SUMMARY_CHARS = 500
+    MAX_TITLE_CHARS = 200
+    MAX_REFERENCES = 4
+    KEYWORD_RESULTS = 3
+    REQUEST_TIMEOUT = 5  # seconds; a down advisory host must not stall the scan
+    # Public NVD quota is 5 requests per rolling 30 seconds. A key raises it to 50.
+    NVD_WINDOW_SECONDS = 30
+    NVD_WINDOW_BUDGET = 5
+    NVD_WINDOW_BUDGET_WITH_KEY = 50
+    GENERIC_SERVICES = frozenset({
+        "http", "https", "ssl", "ssl/http", "http-proxy", "ssh", "ftp", "smtp", "domain",
+        "tcpwrapped", "unknown", "tcp", "udp", "msrpc", "netbios-ssn", "microsoft-ds",
+        "rpcbind", "imap", "pop3", "ldap", "ntp",
+    })
+    USELESS_VERSIONS = frozenset({"-", "?", "unknown", "null", "none", "n/a"})
+
 class ReportQaConstants:
     ANSWERING = "Answering report question: {question}"
     EMPTY_QUESTION = "Please enter a question about this report."

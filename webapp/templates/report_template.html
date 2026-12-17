@@ -21,6 +21,27 @@
         </div>
 
         <div class="section">
+            <h2 class="header">Evidence:</h2>
+            <div class="divider"></div>
+            {% for item in evidence | default([]) %}
+                <p>
+                    <a href="{{ item.url }}" rel="noopener noreferrer">{{ item.id }}</a>
+                    ({{ item.source }})
+                </p>
+                {% if item.title and item.title != item.id %}
+                    <p>{{ item.title }}</p>
+                {% endif %}
+                <p>{{ item.summary }}</p>
+                {% for ref in item.references %}
+                    <p><a href="{{ ref.url }}" rel="noopener noreferrer">{{ ref.label }}: {{ ref.url }}</a></p>
+                {% endfor %}
+            {% else %}
+                <p>{{ no_evidence_message }}</p>
+            {% endfor %}
+            <p class="grey-text">{{ nvd_notice }}</p>
+        </div>
+
+        <div class="section">
             <h2 class="header">Attack Advice:</h2>
             <div class="divider"></div>
             <p style="white-space: pre-wrap;">{{ advise }}</p>

@@ -31,6 +31,15 @@ LLM_MODEL=deepseek-ai/DeepSeek-V4-Flash-0731   # optional, this is the default
 ```
 The `.env` is loaded automatically at startup. If `LLM_URL` or `LLM_KEY` is missing, you will be prompted for it.
 
+### Advisory evidence
+Before the model writes a report, VulnMapAI looks up the service against public advisory sources and stores the records it got back as `evidence`. The model is told to name a vulnerability only when that lookup returned it, and to put the record's URL next to the id. No API key is required.
+
+- **A CVE id already in the scan** (nmap script output) is fetched from OSV, NVD, and GitHub's public advisory API.
+- **A product and version, with no CVE id,** is sent as one NVD keyword search. Generic service names such as `http` or `ssh` are not searched.
+- **Vendor advisories** are the reference links those records already carry. The vendor page itself is not downloaded.
+
+NVD allows 5 requests per 30 seconds without a key. Lookups run until that window is full, then wait for it to roll forward. `NVD_API_KEY` raises the quota to 50 per 30 seconds; `GITHUB_TOKEN` raises GitHub's hourly budget. A timeout, a missing token, or a rate limit skips that source and the report is still written. This product uses data from the NVD API but is not endorsed or certified by the NVD.
+
 ### Usage
 #### For hackers:
 - Run the image (command crafted to use against HackTheBox/TryHackMe machines)

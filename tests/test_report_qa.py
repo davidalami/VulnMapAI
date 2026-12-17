@@ -49,7 +49,65 @@ def test_exploit_lines_accepts_both_report_shapes():
 
 
 def test_report_page_includes_question_form(client):
-    assert 'Ask about this report' in client.get('/report/svc.json').get_data(as_text=True)
+    body = client.get('/report/svc.json').get_data(as_text=True)
+    assert 'Ask about this report' in body
+    assert 'No authoritative record was retrieved for this service.' in body
+    assert 'not endorsed or certified by the NVD' in body
+
+
+def test_report_page_escapes_evidence_and_drops_non_http_urls(client):
+    from pathlib import Path
+
+    folder = Path(webapp.app.config['REPORT_FOLDER'])
+    (folder / "evidence.json").write_text(json.dumps({
+        **REPORT,
+        "evidence": [
+            {
+                "id": "CVE-2021-41773",
+                "source": "osv",
+                "url": "https://osv.dev/vulnerability/CVE-2021-41773",
+                "title": "Apache path traversal",
+                "summary": "<script>alert(1)</script>",
+                "references": [
+                    {"url": "https://httpd.apache.org/security/vulnerabilities_24.html", "label": "vendor"},
+                    {"url": "javascript:alert(2)", "label": "vendor"},
+                ],
+            },
+            {
+                "id": "CVE-2021-41773",
+                "source": "nvd",
+                "url": "javascript:alert(3)",
+                "title": "bad",
+                "summary": "bad",
+                "references": [],
+            },
+        ],
+    }))
+
+    body = client.get('/report/evidence.json').get_data(as_text=True)
+
+    assert 'https://osv.dev/vulnerability/CVE-2021-41773' in body
+    assert 'https://httpd.apache.org/security/vulnerabilities_24.html' in body
+    assert '&lt;script&gt;alert(1)&lt;/script&gt;' in body
+    assert '<script>alert' not in body
+    assert 'javascript:' not in body
+
+
+def test_report_context_puts_evidence_ahead_of_the_raw_scan():
+    context = qa.build_report_context({
+        **REPORT,
+        "evidence": [{
+            "id": "CVE-2021-41773",
+            "source": "osv",
+            "url": "https://osv.dev/vulnerability/CVE-2021-41773",
+            "title": "Apache path traversal",
+            "summary": "Apache HTTP Server 2.4.49.",
+            "references": [],
+        }],
+    })
+
+    assert context.index("## Evidence") < context.index("## Raw scan result")
+    assert "https://osv.dev/vulnerability/CVE-2021-41773" in context
 
 
 @pytest.mark.parametrize('name', ['../config.py', '..%2fwebapp%2fapp.py', 'missing.json', 'svc.txt'])

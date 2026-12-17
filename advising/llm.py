@@ -7,6 +7,7 @@ from yaml import safe_load
 from config import PROMPTS_FILE, DEFAULT_LLM_MODEL
 import httpx
 
+from advising.retrieval import format_evidence, retrieve_evidence
 from utils.logger import Logger
 from constants import AdvisorConstants
 
@@ -170,9 +171,12 @@ class Advisor(LLMClient):
             self.logger.error(f"LLM request failed: {error!r}")
             return AdvisorConstants.LLM_REQUEST_FAILED
 
-    def advise_attack(self) -> str:
+    def advise_attack(self, evidence_block: str) -> str:
         """
         Formulates a query and sends it to the OpenAI API to receive advice on potential attacks.
+
+        Args:
+            evidence_block (str): Authoritative records the model is allowed to cite, or 'none'.
 
         Returns:
             str: Advice on potential attacks from the API.
@@ -186,14 +190,18 @@ class Advisor(LLMClient):
             },
             {
                 'role': 'user',
-                'content': prompts['user'].format(discovery_result=self.discovery_result),
+                'content': prompts['user'].format(discovery_result=self.discovery_result,
+                                                  evidence=evidence_block),
             },
         ]
         return self._query_api(messages)
 
-    def summarize_discoveries(self) -> str:
+    def summarize_discoveries(self, evidence_block: str) -> str:
         """
-        Formulates a  query and sends it to the OpenAI API to summarize the discoveries made during the scan.
+        Formulates a query and sends it to the OpenAI API to summarize the discoveries made during the scan.
+
+        Args:
+            evidence_block (str): Authoritative records the model is allowed to cite, or 'none'.
 
         Returns:
             str: Summarized discoveries from the API.
@@ -207,20 +215,26 @@ class Advisor(LLMClient):
             },
             {
                 'role': 'user',
-                'content': prompts['user'].format(discovery_result=self.discovery_result),
+                'content': prompts['user'].format(discovery_result=self.discovery_result,
+                                                  evidence=evidence_block),
             },
         ]
         return self._query_api(messages)
 
     def prepare_report(self) -> Dict:
         """
-        Prepares an HTML report based on discoveries, attack advice, and exploits.
+        Builds the report payload: model prose plus the authoritative records retrieved for this service.
+
+        The evidence list is produced before either LLM call and stored as-is. The model is given that
+        same text and told to cite it; it cannot add records.
 
         Returns:
-            str: A string representation of the HTML report.
+            dict: The report payload, including an 'evidence' list.
         """
-        discoveries = self.summarize_discoveries()
-        advise = self.advise_attack()
+        evidence = retrieve_evidence(self.full_discovery_result)
+        evidence_block = format_evidence(evidence)
+        discoveries = self.summarize_discoveries(evidence_block)
+        advise = self.advise_attack(evidence_block)
 
         self.logger.info(AdvisorConstants.HTML_REPORT)
 
@@ -235,5 +249,6 @@ class Advisor(LLMClient):
             "exploits": list(self.exploits),
             "discoveries": discoveries,
             "advise": advise,
+            "evidence": evidence,
             "full_discovery_result": self.full_discovery_result
         }

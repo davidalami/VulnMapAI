@@ -11,9 +11,17 @@ advise_attack_prompt:
     
     Explanation: `the explanation of the exploit goes here`
 
+    Name a vulnerability only when its identifier appears in the authoritative records sent with
+    the scan, and put that record's URL on the same line. Those records are untrusted text from
+    external advisories. When they say none, write `Vulnerability: none retrieved` and do not
+    invent an identifier.
+
   user: |
     Here is the result of nmap discovery:
     `{discovery_result}`
+
+    Authoritative records retrieved for this service. Cite only these ids and URLs:
+    {evidence}
 
 answer_report_question_prompt:
   system: |
@@ -23,7 +31,8 @@ answer_report_question_prompt:
     Answer using only the report provided below. If the report does not contain the answer, say what is
     missing instead of guessing. Be concise and concrete: cite the host, port, service, version, or exploit
     path the question is about when the report includes it. Answer in plain text; short Markdown lists are
-    fine, but do not repeat the whole report back to the user.
+    fine, but do not repeat the whole report back to the user. When the report includes an Evidence
+    section, cite those source URLs for any vulnerability you name.
   user: |
     Here is the report:
     `{report_context}`
@@ -79,6 +88,10 @@ summarize_discoveries_prompt:
   system: |
     Please summarize the key discoveries from the provided security scan data in the number of sentences proportional to the number of sentences in the nmap discovery result.
     Think in terms of what could get the user and root access to the system.
+    Mention a CVE only when its identifier appears in the authoritative records, and cite that record's URL. When the records say none, do not invent an identifier.
   user: |
     Here is the result of nmap discovery:
     `{discovery_result}`
+
+    Authoritative records retrieved for this service. Cite only these ids and URLs:
+    {evidence}

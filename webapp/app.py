@@ -10,7 +10,9 @@ from flask import (
 )
 
 from advising.qa import ReportQuestionAnswerer, ReportQuestionError, exploit_lines
+from advising.retrieval import sanitize_evidence
 from config import REPORT_DIR
+from constants import RetrievalConstants
 
 app = Flask(__name__)
 
@@ -19,6 +21,8 @@ app.config['REPORT_FOLDER'] = str(REPORT_DIR.absolute())
 # Reports are rendered from JSON written by the scanner, so the templates get a small normalizing helper
 # rather than duplicating the exploits-shape handling in Jinja.
 app.jinja_env.globals['exploit_lines'] = exploit_lines
+app.jinja_env.globals['nvd_notice'] = RetrievalConstants.NVD_NOTICE
+app.jinja_env.globals['no_evidence_message'] = RetrievalConstants.NO_EVIDENCE
 
 
 def _report_path(filename: str) -> Path:
@@ -85,6 +89,10 @@ def serve_report(filename):
         kwargs = _load_report(filename)
     except (OSError, ValueError):
         return "Report not found.", 404
+
+    if isinstance(kwargs, dict):
+        # Drop non-HTTP URLs before they can become hrefs. Older reports have no evidence key.
+        kwargs["evidence"] = sanitize_evidence(kwargs.get("evidence"))
 
     return render_template("report_template.html", **kwargs)
 
