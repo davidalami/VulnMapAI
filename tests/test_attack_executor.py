@@ -183,7 +183,7 @@ def test_run_refuses_a_module_without_version_confirmation_and_never_calls_metas
     result = executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module='unix/ftp/other'))
 
     assert manager.runs == []
-    assert any('does not confirm' in line for line in result.lines)
+    assert any('not a version-confirmed candidate' in line for line in result.lines)
 
 
 def test_run_with_no_session_is_reported():
