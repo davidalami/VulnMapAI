@@ -85,8 +85,8 @@ class AttackModeConstants:
     RUN_RESULT = "{module} -> {outcome}"
     RUN_NO_SESSION = "{module} produced no session against {host}:{port}."
     RUN_UNKNOWN_SERVICE = ("No discovery data for {host}:{port}; scan that host before running a module.")
-    MODULE_NOT_VERSION_CONFIRMED = ("Refusing to run '{module}' against {host}:{port}: the discovered "
-                                    "version does not confirm this module applies.")
+    MODULE_NOT_VERSION_CONFIRMED = ("Refusing to run '{module}' against {host}:{port}: it is not a "
+                                    "version-confirmed candidate for the discovered service.")
 
     # Confirmation
     CONFIRM_PROMPT = "Run this action? [y/N] "
@@ -97,6 +97,26 @@ class AttackModeConstants:
     INTERACTIVE_BANNER = ("Interactive attack mode. Every action is checked against the scope above; "
                           "in-scope actions can be declined before they run.")
     FINISHED = "Assessment finished."
+
+
+class DecisionRankConstants:
+    """Baseten mammoth via SystemOne. The chat-completions route cannot rank candidates."""
+
+    API_URL = "https://inference.baseten.co/v1/systemone"
+    MODEL = "decision-models/baseten-mammoth-27b-latest"
+    # One yes/no question per module. A noul question counts as two options, and a request
+    # allows 512 options, so 128 questions stays inside the limit with margin.
+    MAX_QUESTIONS = 128
+    # Yes-probability. The model does not make the keep/drop decision; this cutoff does.
+    NOUL_CUTOFF = 0.5
+    # Mammoth's context is 16,000 tokens per question, shared state included. SystemOne
+    # rejects a question that does not fit instead of truncating it, which would discard
+    # the whole batch. Descriptions in the index are far below this cap.
+    MAX_DESCRIPTION_CHARS = 4000
+    REQUEST_TIMEOUT = 60  # seconds; a stalled rank must fall back, not hold the scan
+    UNKNOWN_VERSIONS = frozenset({"", "-", "?", "unknown", "null", "none", "n/a"})
+    UNCONFIGURED = "BASETEN_API_KEY is not set; ranking candidates with the local heuristic."
+    REQUEST_FAILED = "Decision model request failed; ranking candidates with the local heuristic."
 
 
 class ExploitManagerConstants:

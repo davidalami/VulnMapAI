@@ -40,6 +40,13 @@ Before the model writes a report, VulnMapAI looks up the service against public 
 
 NVD allows 5 requests per 30 seconds without a key. Lookups run until that window is full, then wait for it to roll forward. `NVD_API_KEY` raises the quota to 50 per 30 seconds; `GITHUB_TOKEN` raises GitHub's hourly budget. A timeout, a missing token, or a rate limit skips that source and the report is still written. This product uses data from the NVD API but is not endorsed or certified by the NVD.
 
+### Candidate ranking
+Exploit suggestions are ordered by Baseten mammoth, a decision model. This is not a Chat Completions call. VulnMapAI POSTs the discovered service and each shortlisted module to `https://inference.baseten.co/v1/systemone` and reads a yes-probability for each module. A module is kept when that probability is at least 0.5, then sorted highest first.
+
+The shortlist is still the local module index: a module is sent only when its name or description mentions the discovered service. The index is larger than one request (128 questions), and the model is not allowed to name a module path of its own. `version_confirmed` stays a text match against the module. A high probability does not authorize execution. `--authorize-module` and that version match are still required before anything runs.
+
+Set `BASETEN_API_KEY` in `.env`. `BASETEN_MODEL` defaults to `decision-models/baseten-mammoth-27b-latest`. Each question fits in the model's 16,000-token context. Input is billed at $0.10 per million tokens; the answer is not billed. If the key is missing, or the request fails, ranking falls back to the local name/description score and the scan continues.
+
 ### Usage
 #### For hackers:
 - Run the image (command crafted to use against HackTheBox/TryHackMe machines)
@@ -66,7 +73,7 @@ docker run -it \
 #### Active exploitation (opt-in)
 Two passes, so you never guess module paths:
 
-1. **Discover (default):** no `--authorize-module` — scans and ranks candidates into the report at http://localhost:1337/, but launches nothing.
+1. **Discover (default):** no `--authorize-module` — scans and ranks candidates ([Candidate ranking](#candidate-ranking)) into the report at http://localhost:1337/, but launches nothing.
    ```
    python main.py TRYHACKME_MACHINE_IP --top_ports 500
    ```

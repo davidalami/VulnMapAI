@@ -1,0 +1,384 @@
+import pytest
+
+from constants import DecisionRankConstants
+from exploit.decision import DecisionRankError, accepted_ranking
+from exploit.metasploit import ExploitManager, rank_modules
+
+
+INDEX = [
+    {
+        "path": "unix/ftp/proftpd_modcopy_exec",
+        "name": "ProFTPD 1.3.3c ModCopy Command Execution",
+        "description": "This module exploits ProFTPD before 1.3.3c via mod_copy.",
+    },
+    {
+        "path": "unix/ftp/vsftpd_234_backdoor",
+        "name": "VSFTPD 2.3.4 Backdoor",
+        "description": "This module exploits a backdoor in VSFTPD 2.3.4 only.",
+    },
+    {
+        "path": "unix/http/apache_normalize_path",
+        "name": "Apache Path Traversal",
+        "description": "   This module exploits   HTTP Server 2.4.49.  ",
+    },
+    {
+        "path": "multi/http/nginx_description_only",
+        "name": "Web server bug",
+        "description": "Affects the nginx daemon",
+    },
+]
+
+PROFTPD = "unix/ftp/proftpd_modcopy_exec"
+VSFTPD = "unix/ftp/vsftpd_234_backdoor"
+APACHE = "unix/http/apache_normalize_path"
+
+
+@pytest.fixture(autouse=True)
+def no_live_decision_call(monkeypatch):
+    """A key in the environment must not turn a unit test into a billed request."""
+    monkeypatch.delenv("BASETEN_API_KEY", raising=False)
+    monkeypatch.delenv("BASETEN_MODEL", raising=False)
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("decision ranking tried to call SystemOne")
+
+    monkeypatch.setattr("exploit.decision.httpx.post", explode)
+
+
+def answers_for(body, score):
+    return {"answers": {path: {"type": "noul", "noul": score} for path in body["questions"]}}
+
+
+def ranking_post(scores):
+    """A SystemOne stand-in. scores maps a module path to a yes-probability."""
+    calls = []
+
+    def post(body):
+        calls.append(body)
+        return {"answers": {path: {"type": "noul", "noul": scores[path]} for path in body["questions"]}}
+
+    return calls, post
+
+
+# --- shortlist and heuristic fallback -------------------------------------------------------------
+
+def test_empty_service_matches_nothing():
+    assert rank_modules(INDEX, "", "1.3.3c") == []
+    assert rank_modules(INDEX, None, "1.3.3c") == []
+
+
+def test_service_match_is_required_and_version_confirmation_is_a_text_match():
+    found = rank_modules(INDEX, "ProFTPD", "1.3.3c")
+
+    assert [candidate.path for candidate in found] == [PROFTPD]
+    assert found[0].version_confirmed
+    assert found[0].relevance == 7  # name +3, version in name +3, version in description +1
+
+
+def test_description_only_match_scores_lower_and_is_unconfirmed_without_a_version():
+    found = rank_modules(INDEX, "nginx", "")
+
+    assert [candidate.path for candidate in found] == ["multi/http/nginx_description_only"]
+    assert not found[0].version_confirmed
+    assert found[0].relevance == 1
+
+
+def test_version_in_the_description_confirms_the_module():
+    found = rank_modules(INDEX, "Apache", "2.4.49")
+
+    assert found[0].path == APACHE
+    assert found[0].version_confirmed
+    assert found[0].relevance == 4  # name +3, version in description +1
+
+
+def test_missing_version_does_not_confirm_a_module_that_contains_the_word_none():
+    index = [{"path": "unix/ftp/x", "name": "ProFTPD", "description": "None"}]
+    found = rank_modules(index, "ProFTPD", None)
+
+    assert len(found) == 1
+    assert not found[0].version_confirmed
+
+
+def test_regex_metacharacters_in_the_service_are_literal():
+    assert rank_modules(INDEX, "ProFTPD+", "1.0") == []
+
+
+def test_duplicate_paths_are_listed_once():
+    index = [
+        {"path": PROFTPD, "name": "ProFTPD first", "description": "ProFTPD"},
+        {"path": PROFTPD, "name": "ProFTPD second", "description": "ProFTPD"},
+    ]
+    found = rank_modules(index, "ProFTPD", "")
+
+    assert [candidate.name for candidate in found] == ["ProFTPD first"]
+
+
+def test_equal_heuristic_scores_keep_index_order():
+    found = rank_modules(INDEX, "ftp", "")
+
+    assert [candidate.path for candidate in found] == [PROFTPD, VSFTPD]
+    assert all(candidate.relevance == 3 for candidate in found)
+    assert all(not candidate.version_confirmed for candidate in found)
+
+
+def test_unconfigured_model_keeps_the_heuristic_order(monkeypatch):
+    monkeypatch.delenv("BASETEN_API_KEY", raising=False)
+    found = rank_modules(INDEX, "ProFTPD", "1.3.3c")
+
+    assert [candidate.relevance for candidate in found] == [7]
+
+
+# --- request shape --------------------------------------------------------------------------------
+
+def test_request_is_a_systemone_yes_no_question_per_module():
+    calls, post = ranking_post({PROFTPD: 0.9, VSFTPD: 0.1})
+    rank_modules(INDEX, "ftp", "unknown", post=post)
+
+    body = calls[0]
+    assert set(body) == {"model", "state", "questions"}
+    assert body["model"] == "decision-models/baseten-mammoth-27b-latest"
+    assert "messages" not in body
+    assert body["state"] == "Discovered service: ftp\nDiscovered version: unknown"
+    assert set(body["questions"]) == {PROFTPD, VSFTPD}
+
+    question = body["questions"][PROFTPD]
+    assert question["type"] == "noul"
+    assert set(question["criteria"]) == {"true", "false"}
+    assert PROFTPD in question["instructions"]
+    assert "Does this Metasploit module apply" in question["instructions"]
+    assert "chat/completions" not in DecisionRankConstants.API_URL
+
+
+def test_unknown_versions_are_sent_as_unknown():
+    for version in (None, "", "-", "?", "unknown", "null", "none", "n/a", "N/A"):
+        calls, post = ranking_post({PROFTPD: 0.9})
+        accepted_ranking("ProFTPD", version, [{"path": PROFTPD, "name": "ProFTPD", "description": "x"}], post=post)
+        assert calls[0]["state"].endswith("Discovered version: unknown")
+
+
+def test_known_version_is_sent_unchanged():
+    calls, post = ranking_post({PROFTPD: 0.9})
+    accepted_ranking("ProFTPD", "1.3.3a", [{"path": PROFTPD, "name": "ProFTPD", "description": "x"}], post=post)
+    assert calls[0]["state"] == "Discovered service: ProFTPD\nDiscovered version: 1.3.3a"
+
+
+def test_description_whitespace_is_collapsed_and_long_text_is_capped():
+    description = "  leading   " + ("word " * 3000)
+    calls, post = ranking_post({PROFTPD: 0.9})
+    accepted_ranking(
+        "ProFTPD", "1.3.3a",
+        [{"path": PROFTPD, "name": "ProFTPD", "description": description}],
+        post=post,
+    )
+    instructions = calls[0]["questions"][PROFTPD]["instructions"]
+    description_line = next(line for line in instructions.splitlines() if line.startswith("Description: "))
+    assert "  " not in description_line
+    assert description_line.endswith("...")
+    assert len(description_line) <= len("Description: ") + DecisionRankConstants.MAX_DESCRIPTION_CHARS
+
+
+def test_model_id_can_be_overridden(monkeypatch):
+    monkeypatch.setenv("BASETEN_MODEL", "decision-models/custom")
+    calls, post = ranking_post({PROFTPD: 0.9})
+    accepted_ranking("ProFTPD", "1", [{"path": PROFTPD, "name": "n", "description": "d"}], post=post)
+    assert calls[0]["model"] == "decision-models/custom"
+
+
+def test_questions_are_split_at_the_request_limit():
+    count = DecisionRankConstants.MAX_QUESTIONS + 1
+    modules = [
+        {"path": f"unix/ftp/mod_{i:03d}", "name": "ProFTPD", "description": "ProFTPD"}
+        for i in range(count)
+    ]
+    calls = []
+
+    def post(body):
+        calls.append(body)
+        return answers_for(body, 0.8)
+
+    ranking = accepted_ranking("ProFTPD", "1.3.3a", modules, post=post)
+
+    assert [len(call["questions"]) for call in calls] == [128, 1]
+    assert len(ranking) == count
+    assert ranking[0][0] == "unix/ftp/mod_000"
+    assert ranking[-1][0] == "unix/ftp/mod_128"
+
+
+# --- probabilities --------------------------------------------------------------------------------
+
+def test_cutoff_keeps_one_half_and_drops_anything_lower():
+    calls, post = ranking_post({PROFTPD: 0.5, VSFTPD: 0.499})
+    found = rank_modules(INDEX, "ftp", "", post=post)
+
+    assert calls
+    assert [(candidate.path, candidate.relevance) for candidate in found] == [(PROFTPD, 0.5)]
+
+
+def test_results_sort_by_probability_then_path():
+    modules = [
+        {"path": "unix/ftp/b", "name": "ftp b", "description": "ftp"},
+        {"path": "unix/ftp/a", "name": "ftp a", "description": "ftp"},
+        {"path": "unix/ftp/c", "name": "ftp c", "description": "ftp"},
+    ]
+    _, post = ranking_post({"unix/ftp/b": 0.8, "unix/ftp/a": 0.8, "unix/ftp/c": 0.9})
+    found = rank_modules(modules, "ftp", "", post=post)
+
+    assert [candidate.path for candidate in found] == ["unix/ftp/c", "unix/ftp/a", "unix/ftp/b"]
+
+
+def test_a_high_score_does_not_confirm_the_version_or_invent_a_path():
+    def post(body):
+        answers = {path: {"type": "noul", "noul": 0.99} for path in body["questions"]}
+        answers["exploit/not_in_the_index"] = {"type": "noul", "noul": 0.99}
+        return {"answers": answers}
+
+    found = rank_modules(INDEX, "ftp", "", post=post)
+
+    assert [candidate.path for candidate in found] == [PROFTPD, VSFTPD]
+    assert all(not candidate.version_confirmed for candidate in found)
+    assert all(candidate.relevance == 0.99 for candidate in found)
+
+
+def test_model_rejection_of_every_module_does_not_fall_back_to_the_heuristic():
+    _, post = ranking_post({PROFTPD: 0.2, VSFTPD: 0.1})
+    assert rank_modules(INDEX, "ftp", "", post=post) == []
+
+
+def test_version_confirmed_stays_a_text_match_when_the_model_keeps_the_module():
+    _, post = ranking_post({PROFTPD: 0.86})
+    found = rank_modules(INDEX, "ProFTPD", "1.3.3a", post=post)
+
+    assert len(found) == 1
+    assert found[0].path == PROFTPD
+    assert found[0].relevance == 0.86
+    assert not found[0].version_confirmed  # "1.3.3a" does not appear in the module text
+
+
+# --- failed responses fall back -------------------------------------------------------------------
+
+def test_missing_answer_uses_the_heuristic():
+    def post(body):
+        return {"answers": {PROFTPD: {"type": "noul", "noul": 0.99}}}
+
+    found = rank_modules(INDEX, "ftp", "", post=post)
+
+    assert [candidate.path for candidate in found] == [PROFTPD, VSFTPD]
+    assert [candidate.relevance for candidate in found] == [3, 3]
+
+
+def test_malformed_probabilities_use_the_heuristic():
+    bad_values = (True, False, "0.9", None, 1.2, -0.01, float("nan"))
+
+    def post_for(value):
+        def post(body):
+            return {"answers": {path: {"type": "noul", "noul": value} for path in body["questions"]}}
+        return post
+
+    for value in bad_values:
+        found = rank_modules(INDEX, "ProFTPD", "1.3.3c", post=post_for(value))
+        assert [candidate.relevance for candidate in found] == [7]
+
+
+def test_wrong_answer_type_and_missing_body_use_the_heuristic():
+    bodies = (
+        {"answers": {PROFTPD: {"type": "choice", "choice": "none", "noul": 0.99}}},
+        {"error": "nope"},
+        [],
+        {"answers": "nope"},
+    )
+
+    def post_for(payload):
+        def post(_body):
+            return payload
+        return post
+
+    for payload in bodies:
+        found = rank_modules(INDEX, "ProFTPD", "1.3.3c", post=post_for(payload))
+        assert [candidate.relevance for candidate in found] == [7]
+
+
+def test_request_error_uses_the_heuristic():
+    def post(_body):
+        raise DecisionRankError("HTTP 503: unavailable")
+
+    found = rank_modules(INDEX, "ProFTPD", "1.3.3c", post=post)
+    assert [candidate.relevance for candidate in found] == [7]
+
+
+def test_manager_ranks_through_the_decision_model(monkeypatch):
+    manager = ExploitManager()
+    manager.msf_index = INDEX
+
+    def fake_ranking(_service, _version, modules, post=None):
+        assert post is None
+        return [(VSFTPD, 0.91)] if any(module["path"] == VSFTPD for module in modules) else []
+
+    monkeypatch.setattr("exploit.metasploit.accepted_ranking", fake_ranking)
+    found = manager.find_candidate_modules("ftp", "")
+
+    assert [candidate.path for candidate in found] == [VSFTPD]
+    assert found[0].relevance == 0.91
+    assert found[0].describe() == f"{VSFTPD} [service-only (unconfirmed)]"
+
+
+# --- HTTP -----------------------------------------------------------------------------------------
+
+class _Response:
+    def __init__(self, status, payload):
+        self.status_code = status
+        self._payload = payload
+
+    def json(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+def test_post_sends_a_bearer_token_to_systemone(monkeypatch):
+    captured = {}
+
+    def fake_post(url, json, headers, timeout):
+        captured["url"] = url
+        captured["json"] = json
+        captured["headers"] = headers
+        captured["timeout"] = timeout
+        return _Response(200, {"answers": {PROFTPD: {"type": "noul", "noul": 0.75}}, "usage": {}})
+
+    monkeypatch.setenv("BASETEN_API_KEY", "test-key")
+    monkeypatch.setattr("exploit.decision.httpx.post", fake_post)
+
+    ranking = accepted_ranking(
+        "ProFTPD", "1.3.3a",
+        [{"path": PROFTPD, "name": "ProFTPD", "description": "ProFTPD"}],
+    )
+
+    assert captured["url"] == "https://inference.baseten.co/v1/systemone"
+    assert captured["headers"]["Authorization"] == "Bearer test-key"
+    assert captured["headers"]["Content-Type"] == "application/json"
+    assert captured["timeout"] == DecisionRankConstants.REQUEST_TIMEOUT
+    assert captured["json"]["model"] == DecisionRankConstants.MODEL
+    assert "messages" not in captured["json"]
+    assert ranking == [(PROFTPD, 0.75)]
+
+
+def test_http_error_and_rejected_status_fall_back(monkeypatch):
+    import httpx
+
+    def refuse(*_args, **_kwargs):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setenv("BASETEN_API_KEY", "test-key")
+    monkeypatch.setattr("exploit.decision.httpx.post", refuse)
+    assert accepted_ranking("ProFTPD", "1", [{"path": PROFTPD, "name": "n", "description": "d"}]) is None
+
+    def rejected(*_args, **_kwargs):
+        return _Response(422, {"error": "Question type must be choice, noul or score"})
+
+    monkeypatch.setattr("exploit.decision.httpx.post", rejected)
+    assert accepted_ranking("ProFTPD", "1", [{"path": PROFTPD, "name": "n", "description": "d"}]) is None
+
+    def not_json(*_args, **_kwargs):
+        return _Response(200, ValueError("not json"))
+
+    monkeypatch.setattr("exploit.decision.httpx.post", not_json)
+    assert accepted_ranking("ProFTPD", "1", [{"path": PROFTPD, "name": "n", "description": "d"}]) is None
