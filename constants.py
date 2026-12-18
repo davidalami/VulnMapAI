@@ -44,7 +44,7 @@ class ReportQaConstants:
 
 class AttackModeConstants:
     # Scope
-    SCOPE_REQUIRED = "Interactive mode needs at least one in-scope CIDR or IP address (e.g. 10.10.10.0/24)."
+    SCOPE_REQUIRED = "A scan needs at least one in-scope CIDR or IP address (e.g. 10.10.10.0/24)."
     INVALID_SCOPE_ENTRY = "'{entry}' is not a valid CIDR range or IP address."
     EMPTY_TARGET = "No target was given."
     HOSTNAME_NOT_ALLOWED = ("'{host}' is not an IP address. Hostnames are not accepted because resolving "
@@ -126,7 +126,14 @@ class ExploitManagerConstants:
     MSF_TIMEDOUT = "Timed out waiting for MSF service to start!"
 
 class PenetrationTesterConstants:
-    CLEAN_SCAN = "Cleaning results from previous scan..."
     START_SCAN = "Starting scan and report process."
+    RUN_DIRECTORY = "Writing this scan to {path}"
+    REPORT_SAVED = "Saved report for {host}:{port} to {path}"
+    DROPPED_DISCOVERY = "Dropping {host}:{port}; it is not an in-scope IP address."
+    SCAN_FAILED = "Could not record the failed scan."
+    STATUS_RUNNING = "running"
+    STATUS_COMPLETED = "completed"
+    STATUS_FAILED = "failed"
+    RUN_FILE = "run.json"
     
 

@@ -11,23 +11,27 @@ npx skills add davidalami/VulnMapAI
 - `scan-with-vulnmapai` — unattended scan. This is the default. Full steps in `skills/scan-with-vulnmapai/SKILL.md`.
 - `interactive-assessment-with-vulnmapai` — conversational loop with a confirmation prompt. Use it only when the user asks for that loop. Full steps in `skills/interactive-assessment-with-vulnmapai/SKILL.md`.
 
-Run both commands from a VulnMapAI checkout. `LLM_URL` and `LLM_KEY` must already be in `.env`. During a batch scan a missing value blocks on `input()` while the first report is saved. During an interactive session the planner prints that it could not be reached and takes no action.
+Run both commands from a VulnMapAI checkout. `LLM_URL` and `LLM_KEY` must already be in `.env`. During a batch scan a missing value blocks on `input()` while the first report is prepared. During an interactive session the planner prints that it could not be reached and takes no action.
 
 ## Batch scan
 
 ```bash
-.venv/bin/python main.py <ip-or-cidr> --top_ports 500
+.venv/bin/python main.py --scope <ip-or-cidr> --top_ports 500
 ```
+
+`--scope` is required. Repeat it for more than one network. It accepts IPs and CIDRs and rejects hostnames. Do not pass positional targets.
 
 Use `python` only when `.venv/bin/python` is absent. If `nmap` is missing, use the image instead of installing it. The image entrypoint is `python /app/main.py`, so arguments append. Do not replace the entrypoint with bash.
 
 ```bash
-docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmapai-final:latest <ip-or-cidr> --top_ports 500
+docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmapai-final:latest --scope <ip-or-cidr> --top_ports 500
 ```
 
-The process stays up after the scan and serves http://localhost:1337/. Read `report/*.json` while it is running.
+The process stays up after a finished scan and serves http://localhost:1337/. Pass `--no-serve` to write the run and exit instead. Exit 0 means the scan finished. A non-zero exit means it failed.
 
-Each scan deletes every `report/*.json` first, then writes one file per service. The filename is the product and version, so two hosts with the same service share one file. Read the files this run wrote.
+Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
+
+One JSON file is written per discovered service, named `<host>_<port>.json`, and only after its payload is complete. A host outside `--scope` is not written.
 
 The payload keys are `title`, `exploits`, `discoveries`, `advise`, `evidence`, and `full_discovery_result`. Summarize from `evidence` and the ranked `exploits`. A high rank does not authorize execution.
 
@@ -37,7 +41,7 @@ The payload keys are `title`, `exploits`, `discoveries`, `advise`, `evidence`, a
 .venv/bin/python main.py --interactive --scope <cidr-or-ip>
 ```
 
-`--scope` is required and is the only target list. It accepts IPs and CIDRs. Hostnames are rejected. The session prompts `y/N` before each network action and treats anything other than `y` or `yes` as no. Do not pass `--auto-approve` unless the user asked to skip that prompt. This mode does not write `report/*.json` and does not start the viewer.
+`--scope` is required and is the only target list. It accepts IPs and CIDRs. Hostnames are rejected. The session prompts `y/N` before each network action and treats anything other than `y` or `yes` as no. Do not pass `--auto-approve` unless the user asked to skip that prompt. This mode does not write a run directory and does not start the viewer.
 
 ## Safety
 

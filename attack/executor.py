@@ -11,6 +11,7 @@ from attack.actions import (
 from attack.policy import ActionPolicy
 from attack.state import AssessmentState
 from constants import AttackModeConstants
+from recon.async_scanner import ScanFailed
 from utils.logger import Logger
 
 
@@ -129,13 +130,22 @@ class ActionExecutor:
 
         scanner = self.scanner_factory(action.host, top_ports)
         results = []
-        for result in scanner.execute_scan():
-            # The scanner is told a single host, but filter anyway: the scope check is the only thing
-            # standing between a scanner bug and touching an unauthorized address.
-            if result.get('host') != action.host:
-                self.logger.error(f"Discarding scan result for unexpected host {result.get('host')}")
-                continue
-            results.append(result)
+        try:
+            for result in scanner.execute_scan():
+                # The scanner is told a single host, but filter anyway: the scope check is the only thing
+                # standing between a scanner bug and touching an unauthorized address.
+                if result.get('host') != action.host:
+                    self.logger.error(f"Discarding scan result for unexpected host {result.get('host')}")
+                    continue
+                results.append(result)
+        except ScanFailed as error:
+            # A crashed worker is not an empty scan. Keep any ports it did report, and say the scan failed.
+            if results:
+                discoveries = self.state.record_scan(action.host, results)
+                lines.extend(f"  {discovery.describe()}" for discovery in discoveries)
+            lines.append(str(error))
+            self.state.add_note(str(error))
+            return ExecutionResult(lines)
 
         discoveries = self.state.record_scan(action.host, results)
         if not discoveries:

@@ -9,7 +9,7 @@ metadata:
 
 # Interactive assessment
 
-Use this when the user wants to direct the assessment in natural language and answer each confirmation. A one-shot scan that writes `report/*.json` is `scan-with-vulnmapai`. Do not start this loop for that.
+Use this when the user wants to direct the assessment in natural language and answer each confirmation. A one-shot scan that writes a run directory under `report/` is `scan-with-vulnmapai`. Do not start this loop for that.
 
 Run only against a scope the user named in this conversation. The scope is one or more IPs or CIDRs. Hostnames are rejected. If the user has not given a scope, ask for one. Do not reuse a target from another conversation.
 
@@ -39,4 +39,4 @@ Before any action that touches the network, the tool asks `Run this action? [y/N
 
 An out-of-scope target is refused with no prompt. Do not rephrase the instruction to widen the scope.
 
-`exit` or `quit` ends the session, and so does closing stdin. This mode does not write `report/*.json` and does not start the viewer on port 1337. Summarize from the session output.
+`exit` or `quit` ends the session, and so does closing stdin. This mode does not write a run directory and does not start the viewer on port 1337. Summarize from the session output.

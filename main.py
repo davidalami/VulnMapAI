@@ -6,16 +6,49 @@ from attack.policy import ActionPolicy
 from attack.scope import ScopeError, TargetScope
 from attack.session import InteractiveSession
 from attack.state import AssessmentState
+from constants import AttackModeConstants
 from exploit.metasploit import ExploitManager
 from orchestration.pentest import PenetrationTester
 from recon.async_scanner import NetworkScanner
 from webapp.app import app
 
 
-def main(targets, top_ports, authorized_modules):
-    pentester = PenetrationTester(targets, top_ports, authorized_modules)
-    pentester.scan_and_report()
-    app.run(debug=False, host='0.0.0.0', port=1337)
+def run_batch(scope_entries, top_ports, authorized_modules, serve):
+    """
+    Runs one batch scan and, by default, leaves the report viewer up.
+
+    Args:
+        scope_entries (list): CIDRs and IPs the scan may touch.
+        top_ports (int): Number of most-common ports to scan.
+        authorized_modules (list): Module paths the operator authorized for execution.
+        serve (bool): When True, start the viewer after a completed scan.
+
+    Returns:
+        int: 0 when the scan finished, 1 when it failed, 2 when the scope is unusable,
+        130 when the scan was cancelled.
+    """
+    try:
+        scope = TargetScope.parse(scope_entries)
+    except ScopeError as error:
+        print('Error: {}'.format(error))
+        return 2
+
+    if scope.is_unbounded():
+        print(AttackModeConstants.UNBOUNDED_SCOPE.format(scope=scope.describe()))
+
+    pentester = PenetrationTester(scope, top_ports, authorized_modules)
+    try:
+        pentester.scan_and_report()
+    except KeyboardInterrupt:
+        print('\nCancelled.')
+        return 130
+    except Exception as error:
+        print('Error: {}'.format(error))
+        return 1
+
+    if serve:
+        app.run(debug=False, host='0.0.0.0', port=1337)
+    return 0
 
 
 def build_interactive_session(scope_entries, top_ports, authorized_modules, auto_approve=False):
@@ -65,65 +98,77 @@ def run_interactive_mode(scope_entries, top_ports, authorized_modules, auto_appr
     try:
         session = build_interactive_session(scope_entries, top_ports, authorized_modules, auto_approve)
     except ScopeError as error:
-        print(f"Error: {error}")
+        print('Error: {}'.format(error))
         return 2
 
     try:
         session.run()
     except KeyboardInterrupt:
-        print("\nCancelled.")
+        print('\nCancelled.')
         return 130
     return 0
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='Run penetration tests on the given target subnets.')
+def build_parser():
+    """
+    Builds the command-line parser shared by batch scans and interactive mode.
 
-    # Targets Argument
-    parser.add_argument('targets', nargs='*', help='List of target subnets.')
-
-    # Top Ports Argument
+    Returns:
+        argparse.ArgumentParser: The parser.
+    """
+    parser = argparse.ArgumentParser(description='Run penetration tests on the given target scope.')
+    # Accepted only so an old positional invocation can name --scope in the error.
+    parser.add_argument('targets', nargs='*', help=argparse.SUPPRESS)
     parser.add_argument('-p', '--top_ports', type=int, default=300, help='Number of most common ports to scan.')
-
-    # Active exploitation is opt-in: each flag authorizes one Metasploit module path to actually run.
-    # Without any, the tool only ranks and reports candidate exploits and never launches one.
     parser.add_argument('--authorize-module', action='append', dest='authorized_modules', metavar='MODULE_PATH',
                         help='Authorize a Metasploit module path for active exploitation (repeatable).')
-
-    # Interactive mode: a natural-language loop instead of one batch scan-and-report pass.
     parser.add_argument('--interactive', action='store_true',
                         help='Start the natural-language interactive assessment loop instead of a batch scan.')
     parser.add_argument('--scope', action='append', dest='scope', metavar='CIDR',
-                        help='Authorized target scope for interactive mode, e.g. 10.10.10.0/24 (repeatable).')
+                        help='Authorized target scope, e.g. 10.10.10.0/24 (repeatable). IPs and CIDRs only.')
     parser.add_argument('--auto-approve', action='store_true', dest='auto_approve',
                         help='In interactive mode, run in-scope actions without asking for confirmation. '
                              'The target scope and --authorize-module allowlist are still enforced.')
+    parser.add_argument('--no-serve', action='store_true', dest='no_serve',
+                        help='Write the batch scan and exit. By default the report viewer stays up on port 1337.')
+    return parser
 
-    # Parse the arguments
-    args = parser.parse_args()
 
-    # Validate top_ports
+def run(argv=None):
+    """
+    Parses CLI arguments and runs either a batch scan or the interactive session.
+
+    Both modes take targets only from `--scope`. A batch scan writes one directory under `report/`
+    and serves the viewer unless `--no-serve` is set.
+
+    Args:
+        argv (list): Arguments, excluding the program name. Defaults to the process arguments.
+
+    Returns:
+        int: Process exit code.
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
     if args.top_ports < 1:
-        parser.error("top_ports must be a positive integer.")
-
-    # Maximum limit of top_ports
+        parser.error('top_ports must be a positive integer.')
     if args.top_ports > 8367:
-        parser.error("top_ports must be less than or equal to 8367.")
+        parser.error('top_ports must be less than or equal to 8367.')
+
+    # The scope is the only target list. A positional address must not widen it, and a hostname
+    # must not be scanned under a name that could resolve somewhere else.
+    if args.targets:
+        parser.error('Targets are set with --scope; drop the positional targets.')
+    if not args.scope:
+        parser.error('at least one --scope is required (e.g. --scope 10.10.10.0/24).')
+    if args.interactive and args.no_serve:
+        parser.error('--no-serve applies to a batch scan.')
 
     if args.interactive:
-        # The scope is what authorizes every action in this mode, so it is required rather than defaulted
-        # to the positional targets: silently widening the boundary is exactly the mistake to avoid.
-        if not args.scope:
-            parser.error("--interactive requires at least one --scope (e.g. --scope 10.10.10.0/24).")
-        if args.targets:
-            parser.error("--interactive uses --scope for targets; drop the positional targets.")
+        return run_interactive_mode(args.scope, args.top_ports, args.authorized_modules, args.auto_approve)
 
-        exit_code = run_interactive_mode(args.scope, args.top_ports, args.authorized_modules,
-                                         args.auto_approve)
-        raise SystemExit(exit_code)
+    return run_batch(args.scope, args.top_ports, args.authorized_modules, serve=not args.no_serve)
 
-    if not args.targets:
-        parser.error("at least one target subnet is required (or use --interactive with --scope).")
 
-    # Run the main function with parsed arguments
-    main(args.targets, args.top_ports, args.authorized_modules)
+if __name__ == '__main__':
+    raise SystemExit(run())
