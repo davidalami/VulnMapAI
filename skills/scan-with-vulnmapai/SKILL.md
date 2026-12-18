@@ -54,11 +54,12 @@ Each service file has these keys:
 | Key | What to tell the user |
 |---|---|
 | `title` | Product and version. |
-| `exploits` | Ranked module lines. A line looks like `unix/ftp/proftpd_modcopy_exec [version-confirmed]` or `[service-only (unconfirmed)]`. Order is the ranking. `version-confirmed` means the discovered version text appears in the module. It is not permission to run it. |
-| `evidence` | Advisory records retrieved before the model wrote anything. Each record has `id`, `source` (`nvd`, `osv`, or `ghsa`), `url`, `title`, `summary`, and `references`. |
-| `discoveries`, `advise` | Model prose. Name a vulnerability only when `evidence` contains it, and put that record's URL next to the id. |
+| `finding` | The record for this service. `identity` is host, port, protocol, product, version, and nmap script output. `candidates` is the ranked module list, best first, each with `path`, `version_confirmed`, and `relevance`. `advisory_ids` names records stored in `run.json`. `advisory_reason` says why a lookup produced nothing. `status` is `ranked`, `version-confirmed`, or `executed`. `proof_of_concept` is null unless an authorized module returned a session. |
+| `discoveries`, `advise` | Model prose. Name a vulnerability only when its id appears in `finding.advisory_ids` and `run.json` has the record, and put that record's URL next to the id. |
 | `full_discovery_result` | The nmap result for this service, including host and port. |
 
-`evidence` may be empty. Say so. Do not fill the gap with vulnerabilities the model mentioned but the lookup did not return.
+`version_confirmed` means the discovered version text appears in the module. It is not permission to run it.
 
-If the user then names a module path that appears in `exploits` and asks to run it, that is a second invocation with `--authorize-module <path>` repeated for each path they named. That invocation replaces `exploits` with success lines for modules that ran, and drops the ranked list. Do not add the flag because a rank was high, and do not invent a path or a shell command.
+The advisory records themselves are in `run.json` under `advisories`, keyed by host, each with the `ports` where it matched. `finding.advisory_ids` may be empty. Say so, and give `advisory_reason` when it is set. Do not fill the gap with vulnerabilities the model mentioned but the lookup did not return.
+
+If the user then names a module path that appears in `finding.candidates` and asks to run it, that is a second invocation with `--authorize-module <path>` repeated for each path they named. That run keeps the ranked candidates and adds `proof_of_concept` only if a session actually opened. Do not add the flag because a rank was high, and do not invent a path or a shell command.

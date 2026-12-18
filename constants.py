@@ -19,7 +19,18 @@ class RetrievalConstants:
     MAX_SUMMARY_CHARS = 500
     MAX_TITLE_CHARS = 200
     MAX_REFERENCES = 4
+    MAX_CWE_IDS = 3
+    MAX_VECTOR_CHARS = 120
     KEYWORD_RESULTS = 3
+
+    # Why a service ended up with no advisory. Stored with the finding so a skipped lookup is not
+    # indistinguishable from a lookup that ran and found nothing.
+    REASON_NO_PRODUCT = "The scan reported no product or version, so no advisory lookup ran."
+    REASON_GENERIC_SERVICE = "The service name is too generic to search, so no advisory lookup ran."
+    REASON_USELESS_VERSION = "The reported version is not usable, so no advisory lookup ran."
+    REASON_SOURCE_LIMITED = "The advisory source was rate limited, so the lookup was skipped."
+    REASON_FAILED = "The advisory lookup failed; the report was still written."
+    REASON_NONE_FOUND = "The advisory lookup returned no matching record."
     REQUEST_TIMEOUT = 5  # seconds; a down advisory host must not stall the scan
     # Public NVD quota is 5 requests per rolling 30 seconds. A key raises it to 50.
     NVD_WINDOW_SECONDS = 30
@@ -82,6 +93,7 @@ class AttackModeConstants:
     SCAN_FOUND = "Found {count} open port(s) on {host}."
     SUGGEST_UNKNOWN_SERVICE = "No discovery data for {host}:{port}; scan that host first."
     SUGGEST_NONE = "No candidate modules matched the discovered service on {host}:{port}."
+    SUGGEST_ADVISORIES = "Advisories retrieved: {count}"
     RUN_RESULT = "{module} -> {outcome}"
     RUN_NO_SESSION = "{module} produced no session against {host}:{port}."
     RUN_UNKNOWN_SERVICE = ("No discovery data for {host}:{port}; scan that host before running a module.")
@@ -119,11 +131,23 @@ class DecisionRankConstants:
     REQUEST_FAILED = "Decision model request failed; ranking candidates with the local heuristic."
 
 
+class FindingConstants:
+    """The one finding shape written by a batch scan and kept by the interactive session."""
+
+    # A candidate is ranked, then version-confirmed by a text match, and only becomes executed when an
+    # authorized module returned a session. A proof of concept exists only in that last state.
+    STATUS_RANKED = "ranked"
+    STATUS_VERSION_CONFIRMED = "version-confirmed"
+    STATUS_EXECUTED = "executed"
+
+
 class ExploitManagerConstants:
     START_MSF = "Starting MSF..."
     MSF_SUCCESSFUL = "MSF successfully started."
     MSF_ERROR = "MSF failed to start!"
     MSF_TIMEDOUT = "Timed out waiting for MSF service to start!"
+    NO_HOST_OPTION = "The module has no host option, so it was not launched."
+    NO_SESSION = "The module ran but opened no session."
 
 class PenetrationTesterConstants:
     START_SCAN = "Starting scan and report process."

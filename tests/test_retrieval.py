@@ -4,9 +4,11 @@ import pytest
 
 from advising.llm import Advisor, LLMClient, LLMRequestError
 from advising.retrieval import (
+    AdvisoryLookup,
     clear_retrieval_state,
     extract_cve_ids,
     format_evidence,
+    lookup_advisories,
     retrieve_evidence,
     sanitize_evidence,
 )
@@ -38,6 +40,22 @@ def nvd_vulnerability(cve_id, summary):
                 {"lang": "es", "value": "otro"},
                 {"lang": "en", "value": summary},
             ],
+            "metrics": {
+                "cvssMetricV31": [{
+                    "source": "nvd@nist.gov",
+                    "type": "Primary",
+                    "cvssData": {
+                        "baseScore": 7.5,
+                        "baseSeverity": "HIGH",
+                        "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                    },
+                }],
+            },
+            "weaknesses": [{
+                "source": "nvd@nist.gov",
+                "type": "Primary",
+                "description": [{"lang": "en", "value": "CWE-22"}],
+            }],
             "references": [
                 {"url": VENDOR_URL, "tags": ["Vendor Advisory"]},
                 {"url": "javascript:alert(1)", "tags": ["Vendor Advisory"]},
@@ -119,6 +137,10 @@ def test_cve_id_lookup_keeps_http_references_and_labels_vendor_advisories():
     assert set(by_source) == {"nvd", "osv", "ghsa"}
     assert by_source["nvd"]["url"] == NVD_URL
     assert by_source["nvd"]["summary"].startswith("Apache HTTP Server")
+    assert by_source["nvd"]["score"] == {
+        "score": 7.5, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "severity": "high"}
+    assert by_source["nvd"]["cwe"] == ["CWE-22"]
+    assert by_source["osv"]["score"] == {} and by_source["osv"]["cwe"] == []
     assert {"url": VENDOR_URL, "label": "vendor"} in by_source["nvd"]["references"]
     assert all(ref["url"].startswith("http") for record in records for ref in record["references"])
     assert by_source["osv"]["url"] == OSV_URL
@@ -314,16 +336,17 @@ def test_non_http_evidence_from_a_report_file_is_dropped():
     assert OSV_URL in format_evidence(cleaned)
 
 
-def test_prepare_report_stores_evidence_and_gives_the_same_text_to_both_prompts(monkeypatch):
+def test_prepare_report_gives_the_same_records_to_both_prompts_and_the_run(monkeypatch):
     monkeypatch.setenv("LLM_URL", "http://llm.invalid/v1/chat/completions")
     monkeypatch.setenv("LLM_KEY", "test-key")
     record = {"id": CVE, "source": "osv", "url": OSV_URL, "title": "Apache path traversal",
-              "summary": "Apache HTTP Server 2.4.49.", "references": [{"url": VENDOR_URL, "label": "vendor"}]}
+              "summary": "Apache HTTP Server 2.4.49.", "references": [{"url": VENDOR_URL, "label": "vendor"}],
+              "score": {}, "cwe": []}
     seen = {}
 
-    def fake_retrieve(payload):
+    def fake_lookup(payload):
         seen["payload"] = payload
-        return [record]
+        return AdvisoryLookup([record])
 
     sent = []
 
@@ -331,50 +354,189 @@ def test_prepare_report_stores_evidence_and_gives_the_same_text_to_both_prompts(
         sent.append(messages[1]["content"])
         return "Vulnerability: CVE-2021-41773"
 
-    monkeypatch.setattr("advising.llm.retrieve_evidence", fake_retrieve)
+    monkeypatch.setattr("advising.llm.lookup_advisories", fake_lookup)
     monkeypatch.setattr(LLMClient, "complete", fake_complete)
 
-    raw = json.dumps({"host": "10.0.0.1", "port": 80, "script": {"http-vuln": CVE}})
-    report = Advisor(raw, "Apache httpd 2.4.49", ["unix/http/cve_2021_41773"], interactive=False).prepare_report()
+    raw = json.dumps({"host": "10.0.0.1", "port": 80, "name": "http", "product": "Apache httpd",
+                      "version": "2.4.49", "script": {"http-vuln": CVE}})
+    advisor = Advisor(raw, "Apache httpd 2.4.49", interactive=False)
+    report = advisor.prepare_report()
 
     assert seen["payload"] == raw
-    assert report["evidence"] == [record]
     assert report["full_discovery_result"]["http-vuln"] == CVE
     assert "script" not in report["full_discovery_result"]
     assert len(sent) == 2
     assert all(OSV_URL in content for content in sent)
+    assert report["finding"]["identity"] == {
+        "host": "10.0.0.1", "port": 80, "protocol": "tcp",
+        "product": "Apache httpd", "version": "2.4.49", "service": "http", "script": {"http-vuln": CVE},
+    }
+    assert report["finding"]["advisory_ids"] == [CVE]
+    assert report["finding"]["status"] == "ranked"
+    assert report["finding"]["proof_of_concept"] is None
+    # The records themselves belong in run.json, once per host, not in this service file.
+    assert "evidence" not in report
+    assert advisor.advisories.records() == [{**record, "ports": [80]}]
 
 
-def test_prepare_report_keeps_evidence_when_the_model_call_fails(monkeypatch):
+def test_prepare_report_keeps_the_records_when_the_model_call_fails(monkeypatch):
     monkeypatch.setenv("LLM_URL", "http://llm.invalid/v1/chat/completions")
     monkeypatch.setenv("LLM_KEY", "test-key")
-    record = {"id": CVE, "source": "nvd", "url": NVD_URL, "title": CVE, "summary": "Apache.", "references": []}
+    record = {"id": CVE, "source": "nvd", "url": NVD_URL, "title": CVE, "summary": "Apache.",
+              "references": [], "score": {}, "cwe": []}
 
-    monkeypatch.setattr("advising.llm.retrieve_evidence", lambda payload: [record])
+    monkeypatch.setattr("advising.llm.lookup_advisories", lambda payload: AdvisoryLookup([record]))
 
     def fail(self, messages):
         raise LLMRequestError("connection refused")
 
     monkeypatch.setattr(LLMClient, "complete", fail)
 
-    report = Advisor(json.dumps({"script": {"http-vuln": CVE}}), "Apache", [],
-                     interactive=False).prepare_report()
+    advisor = Advisor(json.dumps({"host": "10.0.0.1", "port": 443}), "Apache", interactive=False)
+    report = advisor.prepare_report()
 
-    assert report["evidence"] == [record]
+    assert report["finding"]["advisory_ids"] == [CVE]
+    assert advisor.advisories.records() == [{**record, "ports": [443]}]
     from constants import AdvisorConstants
     assert report["advise"] == AdvisorConstants.LLM_REQUEST_FAILED
     assert report["discoveries"] == AdvisorConstants.LLM_REQUEST_FAILED
 
 
-def test_an_empty_lookup_is_the_word_none_in_both_prompts(monkeypatch):
+def test_an_empty_lookup_is_the_word_none_in_both_prompts_and_records_why(monkeypatch):
     monkeypatch.setenv("LLM_URL", "http://llm.invalid/v1/chat/completions")
     monkeypatch.setenv("LLM_KEY", "test-key")
     sent = []
 
-    monkeypatch.setattr("advising.llm.retrieve_evidence", lambda payload: [])
+    monkeypatch.setattr("advising.llm.lookup_advisories",
+                        lambda payload: AdvisoryLookup([], RetrievalConstants.REASON_GENERIC_SERVICE))
     monkeypatch.setattr(LLMClient, "complete", lambda self, messages: sent.append(messages[1]["content"]) or "ok")
 
-    report = Advisor(json.dumps({"host": "10.0.0.1"}), "unknown", [], interactive=False).prepare_report()
+    report = Advisor(json.dumps({"host": "10.0.0.1"}), "unknown", interactive=False).prepare_report()
 
-    assert report["evidence"] == []
+    assert report["finding"]["advisory_ids"] == []
     assert all("\nnone" in content or content.endswith("none") for content in sent)
+    assert report["finding"]["advisory_reason"] == RetrievalConstants.REASON_GENERIC_SERVICE
+
+
+# --- why a lookup produced nothing ---------------------------------------------------------------
+
+def test_a_skipped_lookup_reports_the_reason_without_a_request():
+    def fetch(url, params, headers):
+        raise AssertionError("a skipped lookup must not make a request")
+
+    cases = [
+        ({"host": "10.0.0.1"}, RetrievalConstants.REASON_NO_PRODUCT),
+        ({"name": "ssh", "version": "8.2"}, RetrievalConstants.REASON_GENERIC_SERVICE),
+        ({"product": "OpenSSH", "version": "-"}, RetrievalConstants.REASON_USELESS_VERSION),
+    ]
+    for payload, expected in cases:
+        lookup = lookup_advisories(payload, fetch=fetch)
+        assert lookup.records == []
+        assert lookup.reason == expected
+
+
+def test_a_lookup_that_ran_and_found_nothing_says_so():
+    def fetch(url, params, headers):
+        return 404, None
+
+    lookup = lookup_advisories({"product": "Apache httpd", "version": "2.4.49"}, fetch=fetch)
+
+    assert lookup.records == []
+    assert lookup.reason == RetrievalConstants.REASON_NONE_FOUND
+
+
+def test_a_rate_limited_source_is_reported_as_the_reason():
+    def fetch(url, params, headers):
+        return 429, None
+
+    lookup = lookup_advisories({"product": "Apache httpd", "version": "2.4.49"}, fetch=fetch)
+
+    assert lookup.records == []
+    assert lookup.reason == RetrievalConstants.REASON_SOURCE_LIMITED
+
+
+def test_a_crash_in_retrieval_is_reported_as_failed():
+    def fetch(url, params, headers):
+        raise RuntimeError("bug")
+
+    lookup = lookup_advisories({"product": "Apache httpd", "version": "2.4.49"}, fetch=fetch)
+
+    assert lookup.records == []
+    assert lookup.reason == RetrievalConstants.REASON_FAILED
+
+
+# --- CVSS and CWE ---------------------------------------------------------------------------------
+
+def test_newest_cvss_generation_wins_and_older_ones_are_ignored():
+    vulnerability = nvd_vulnerability(CVE, "Apache")
+    vulnerability["cve"]["metrics"] = {
+        "cvssMetricV2": [{"cvssData": {"baseScore": 5.0, "vectorString": "AV:N/AC:L"}}],
+        "cvssMetricV31": [{"cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL",
+                                        "vectorString": "CVSS:3.1/AV:N"}}],
+    }
+
+    def fetch(url, params, headers):
+        if "nvd.nist.gov" in url:
+            return 200, {"vulnerabilities": [vulnerability]}
+        return 404, None
+
+    records = retrieve_evidence({"script": CVE}, fetch=fetch)
+
+    assert records[0]["score"] == {"score": 9.8, "vector": "CVSS:3.1/AV:N", "severity": "critical"}
+
+
+def test_a_cve_without_metrics_has_no_score_rather_than_a_guess():
+    vulnerability = nvd_vulnerability(CVE, "Apache")
+    vulnerability["cve"].pop("metrics")
+    vulnerability["cve"].pop("weaknesses")
+
+    def fetch(url, params, headers):
+        if "nvd.nist.gov" in url:
+            return 200, {"vulnerabilities": [vulnerability]}
+        return 404, None
+
+    records = retrieve_evidence({"script": CVE}, fetch=fetch)
+
+    assert records[0]["score"] == {}
+    assert records[0]["cwe"] == []
+
+
+def test_an_out_of_range_or_non_numeric_score_is_dropped():
+    def fetch(url, params, headers):
+        if "nvd.nist.gov" in url:
+            return 200, {"vulnerabilities": [{
+                "cve": {
+                    "id": CVE,
+                    "descriptions": [{"lang": "en", "value": "Apache"}],
+                    "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": "high"}}]},
+                    "weaknesses": [{"description": [{"lang": "en", "value": "NVD-CWE-noinfo"}]}],
+                },
+            }]}
+        return 404, None
+
+    records = retrieve_evidence({"script": CVE}, fetch=fetch)
+
+    assert records[0]["score"] == {}
+    assert records[0]["cwe"] == []
+
+
+def test_stored_scores_are_sanitized_on_read():
+    cleaned = sanitize_evidence([
+        {"id": CVE, "source": "nvd", "url": NVD_URL, "title": CVE, "summary": "x", "references": [],
+         "score": {"score": 12, "vector": "v", "severity": "catastrophic"},
+         "cwe": ["CWE-22", "not a cwe", "CWE-22", "CWE-79"]},
+    ])
+
+    assert cleaned[0]["score"] == {}
+    assert cleaned[0]["cwe"] == ["CWE-22", "CWE-79"]
+
+
+def test_evidence_text_names_the_score_and_the_weakness():
+    text = format_evidence([{
+        "id": CVE, "source": "nvd", "url": NVD_URL, "title": CVE, "summary": "Apache",
+        "references": [], "score": {"score": 7.5, "vector": "CVSS:3.1/AV:N", "severity": "high"},
+        "cwe": ["CWE-22"],
+    }])
+
+    assert "CVSS 7.5 high" in text
+    assert "CWE-22" in text

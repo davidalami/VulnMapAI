@@ -6,7 +6,8 @@ from attack.executor import ActionExecutor
 from attack.policy import ActionPolicy
 from attack.scope import TargetScope
 from attack.state import AssessmentState
-from exploit.metasploit import ExploitCandidate
+from constants import RetrievalConstants
+from exploit.metasploit import ExploitCandidate, ExploitOutcome, ExploitRun
 
 SCOPE = TargetScope.parse(['10.10.10.0/24'])
 HOST = '10.10.10.5'
@@ -34,13 +35,13 @@ class FakeScanner:
 class FakeExploitManager:
     """Stands in for ExploitManager and records every execution request."""
 
-    def __init__(self, candidates=None, outcomes=None):
+    def __init__(self, candidates=None, runs=None):
         self.candidates = candidates if candidates is not None else [
             ExploitCandidate(path=MODULE, name='ProFTPD', version_confirmed=True, relevance=7),
             ExploitCandidate(path='unix/ftp/other', name='ftp', version_confirmed=False, relevance=1),
         ]
-        self.outcomes = outcomes if outcomes is not None else []
-        self.runs = []
+        self.runs = runs if runs is not None else []
+        self.calls = []
         self.find_calls = []
 
     def find_candidate_modules(self, service, version):
@@ -48,9 +49,22 @@ class FakeExploitManager:
         return self.candidates
 
     def exploit_target(self, target, product, version, authorized_modules=None):
-        self.runs.append({'target': dict(target), 'product': product, 'version': version,
-                          'authorized_modules': list(authorized_modules or [])})
-        return list(self.outcomes)
+        self.calls.append({'target': dict(target), 'product': product, 'version': version,
+                           'authorized_modules': list(authorized_modules or [])})
+        return ExploitOutcome(candidates=list(self.candidates), runs=list(self.runs))
+
+
+class FakeAdvisoryLookup:
+    """Returns a scripted lookup without touching the network."""
+
+    def __init__(self, records=None, reason=RetrievalConstants.REASON_NONE_FOUND):
+        self.records = list(records or [])
+        self.reason = '' if self.records else reason
+        self.calls = []
+
+    def __call__(self, identity):
+        self.calls.append(identity)
+        return self
 
 
 @pytest.fixture(autouse=True)
@@ -59,10 +73,11 @@ def reset_scanners():
 
 
 def build(authorized_modules=(), auto_approve=False, scanner_results=None,
-          candidates=None, outcomes=None):
+          candidates=None, runs=None, lookup=None):
     policy = ActionPolicy(SCOPE, authorized_modules, auto_approve=auto_approve)
     state = AssessmentState(scope_description=SCOPE.describe())
-    manager = FakeExploitManager(candidates=candidates, outcomes=outcomes)
+    manager = FakeExploitManager(candidates=candidates, runs=runs)
+    lookup = lookup or FakeAdvisoryLookup()
 
     if callable(scanner_results):
         factory = scanner_results
@@ -73,6 +88,7 @@ def build(authorized_modules=(), auto_approve=False, scanner_results=None,
         policy=policy, state=state,
         scanner_factory=factory,
         exploit_manager=manager, default_top_ports=100,
+        advisory_lookup=lookup,
     )
     return executor, state, manager
 
@@ -84,8 +100,8 @@ def test_scan_records_discoveries_and_reports_them():
 
     result = executor.execute(Action(kind=ACTION_SCAN, host=HOST))
 
-    assert state.discoveries[(HOST, 21)].service == 'ProFTPD'
-    assert state.discoveries[(HOST, 80)].version == '2.4.49'
+    assert state.findings[(HOST, 21)].label == 'ProFTPD'
+    assert state.findings[(HOST, 80)].version == '2.4.49'
     assert any('Found 2 open port(s)' in line for line in result.lines)
 
 
@@ -105,7 +121,7 @@ def test_scan_drops_results_for_another_host():
 
     executor.execute(Action(kind=ACTION_SCAN, host=HOST))
 
-    assert not any(key[0] == '8.8.8.8' for key in state.discoveries)
+    assert not any(key[0] == '8.8.8.8' for key in state.findings)
 
 
 def test_a_crashed_scanner_is_not_reported_as_no_open_ports():
@@ -119,7 +135,7 @@ def test_a_crashed_scanner_is_not_reported_as_no_open_ports():
 
     assert any('did not finish' in line for line in result.lines)
     assert not any('No open ports' in line for line in result.lines)
-    assert state.discoveries == {}
+    assert state.findings == {}
     assert any('did not finish' in note for note in state.notes)
 
 
@@ -140,11 +156,11 @@ def test_rescan_replaces_rather_than_accumulates():
     executor, state, _ = build(scanner_results=lambda host, count: FakeScanner(host, count, scans.pop(0)))
 
     executor.execute(Action(kind=ACTION_SCAN, host=HOST))
-    assert set(state.discoveries) == {(HOST, 21)}
+    assert set(state.findings) == {(HOST, 21)}
 
     executor.execute(Action(kind=ACTION_SCAN, host=HOST))
     # The stale port 21 must be gone, not merged with the new scan.
-    assert set(state.discoveries) == {(HOST, 22)}
+    assert set(state.findings) == {(HOST, 22)}
 
 
 # --- suggestions ----------------------------------------------------------------------------------
@@ -166,7 +182,45 @@ def test_suggest_lists_candidates_for_the_discovered_service():
 
     assert manager.find_calls == [('ProFTPD', '1.3.3c')]
     assert any(MODULE in line for line in result.lines)
-    assert len(state.exploit_candidates[(HOST, 21)]) == 2
+    assert state.findings[(HOST, 21)].candidates == [
+        {'path': MODULE, 'version_confirmed': True, 'relevance': 7},
+        {'path': 'unix/ftp/other', 'version_confirmed': False, 'relevance': 1},
+    ]
+    assert state.findings[(HOST, 21)].status == 'version-confirmed'
+
+
+def test_suggest_loads_advisories_and_keeps_the_nmap_script_output():
+    record = {
+        'id': 'CVE-2021-41773', 'source': 'nvd', 'url': 'https://nvd.nist.gov/vuln/detail/CVE-2021-41773',
+        'title': 'Apache path traversal', 'summary': 'Apache HTTP Server 2.4.49.',
+        'references': [], 'score': {'score': 7.5, 'vector': 'CVSS:3.1/AV:N', 'severity': 'high'},
+        'cwe': ['CWE-22'],
+    }
+    lookup = FakeAdvisoryLookup(records=[record])
+    executor, state, _ = build(scanner_results=[
+        {'host': HOST, 'port': 80, 'name': 'http', 'product': 'Apache httpd', 'version': '2.4.49',
+         'script': {'http-title': 'It works'}},
+    ], lookup=lookup)
+    executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+
+    result = executor.execute(Action(kind=ACTION_SUGGEST_EXPLOITS, host=HOST, port=80))
+
+    # The advisory lookup sees the script output, so it can read a CVE id from it.
+    assert lookup.calls[0]['script'] == {'http-title': 'It works'}
+    assert state.findings[(HOST, 80)].advisory_ids == ['CVE-2021-41773']
+    assert any('CVE-2021-41773' in line for line in result.lines)
+    assert any('CVSS 7.5' in line for line in result.lines)
+
+
+def test_suggest_records_why_a_service_has_no_advisory():
+    lookup = FakeAdvisoryLookup(reason=RetrievalConstants.REASON_GENERIC_SERVICE)
+    executor, state, _ = build(lookup=lookup)
+    executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+
+    result = executor.execute(Action(kind=ACTION_SUGGEST_EXPLOITS, host=HOST, port=21))
+
+    assert state.findings[(HOST, 21)].advisory_reason == RetrievalConstants.REASON_GENERIC_SERVICE
+    assert any(RetrievalConstants.REASON_GENERIC_SERVICE in line for line in result.lines)
 
 
 def test_suggest_with_no_matches_says_so():
@@ -180,16 +234,23 @@ def test_suggest_with_no_matches_says_so():
 
 # --- execution ------------------------------------------------------------------------------------
 
-def test_authorized_run_passes_only_that_module_to_metasploit():
-    executor, state, manager = build(authorized_modules=[MODULE], outcomes=['session opened'])
+def test_authorized_run_keeps_the_ranking_and_records_a_confirmed_run():
+    executor, state, manager = build(
+        authorized_modules=[MODULE],
+        runs=[ExploitRun(path=MODULE, session=True, detail='session opened')],
+    )
     executor.execute(Action(kind=ACTION_SCAN, host=HOST))
 
     result = executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
 
-    assert manager.runs[0]['authorized_modules'] == [MODULE]
-    assert manager.runs[0]['target'] == {'host': HOST, 'port': 21}
+    assert manager.calls[0]['authorized_modules'] == [MODULE]
+    assert manager.calls[0]['target'] == {'host': HOST, 'port': 21}
     assert any('session opened' in line for line in result.lines)
-    assert state.execution_results[(HOST, 21)] == ['session opened']
+    finding = state.findings[(HOST, 21)]
+    assert finding.proof_of_concept == {'module': MODULE, 'detail': 'session opened'}
+    assert finding.status == 'executed'
+    # The ranking survives the authorized run.
+    assert [candidate['path'] for candidate in finding.candidates] == [MODULE, 'unix/ftp/other']
 
 
 def test_run_refuses_a_module_without_version_confirmation_and_never_calls_metasploit():
@@ -198,17 +259,23 @@ def test_run_refuses_a_module_without_version_confirmation_and_never_calls_metas
 
     result = executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module='unix/ftp/other'))
 
-    assert manager.runs == []
+    assert manager.calls == []
     assert any('not a version-confirmed candidate' in line for line in result.lines)
 
 
-def test_run_with_no_session_is_reported():
-    executor, _, _ = build(authorized_modules=[MODULE], outcomes=[])
+def test_run_with_no_session_is_reported_and_is_not_a_proof_of_concept():
+    executor, state, _ = build(
+        authorized_modules=[MODULE],
+        runs=[ExploitRun(path=MODULE, session=False, detail='opened no session')],
+    )
     executor.execute(Action(kind=ACTION_SCAN, host=HOST))
 
     result = executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
 
     assert any('no session' in line.lower() for line in result.lines)
+    finding = state.findings[(HOST, 21)]
+    assert finding.proof_of_concept is None
+    assert finding.status == 'version-confirmed'
 
 
 def test_run_without_prior_discovery_is_refused_before_metasploit():
@@ -218,7 +285,7 @@ def test_run_without_prior_discovery_is_refused_before_metasploit():
 
     result = executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
 
-    assert manager.runs == []
+    assert manager.calls == []
     assert any('scan that host before running a module' in line for line in result.lines)
 
 
@@ -255,7 +322,7 @@ def test_executor_refuses_out_of_scope_work_even_when_called_directly():
 
     # Nothing was scanned and nothing was recorded.
     assert FakeScanner.instances == []
-    assert state.discoveries == {}
+    assert state.findings == {}
 
 
 def test_executor_refuses_an_unauthorized_module_even_when_called_directly():
@@ -265,7 +332,7 @@ def test_executor_refuses_an_unauthorized_module_even_when_called_directly():
     with pytest.raises(PermissionError, match="not authorized"):
         executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
 
-    assert manager.runs == []
+    assert manager.calls == []
 
 
 def test_executor_allows_out_of_scope_refusal_to_name_the_scope():

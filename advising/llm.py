@@ -7,7 +7,8 @@ from yaml import safe_load
 from config import PROMPTS_FILE, DEFAULT_LLM_MODEL
 import httpx
 
-from advising.retrieval import format_evidence, retrieve_evidence
+from advising.finding import Finding, HostAdvisories, identity_from_result
+from advising.retrieval import format_evidence, lookup_advisories
 from utils.logger import Logger
 from constants import AdvisorConstants
 
@@ -138,19 +139,20 @@ class Advisor(LLMClient):
     def __init__(self,
                  discovery_result,
                  title,
-                 exploits,
                  api_key=None,
                  api_url=None,
                  model=None,
                  request_timeout=None,
-                 interactive=True):
+                 interactive=True,
+                 finding=None):
         super().__init__(api_key=api_key, api_url=api_url, model=model,
                          request_timeout=request_timeout, interactive=interactive)
 
         self.full_discovery_result = discovery_result
         self.discovery_result = " ".join(discovery_result.split()[:2000])
         self.title = title
-        self.exploits = exploits
+        self.finding = finding
+        self.advisories = HostAdvisories(getattr(finding, 'host', '') or '')
 
     def _query_api(self, messages: List[Dict[str, str]]) -> str:
         """
@@ -223,20 +225,31 @@ class Advisor(LLMClient):
 
     def prepare_report(self) -> Dict:
         """
-        Builds the report payload: model prose plus the authoritative records retrieved for this service.
+        Builds the report payload: a finding, model prose, and the advisories retrieved for it.
 
-        The evidence list is produced before either LLM call and stored as-is. The model is given that
-        same text and told to cite it; it cannot add records.
+        The advisory list is produced before either LLM call. The model is given that same text and
+        told to cite it; it cannot add records. The finding carries the ranked candidates as fields,
+        so an authorized run adds a proof of concept instead of replacing the ranking.
+
+        The records themselves are not written here. They are stored once per host in `run.json`,
+        and the finding refers to them by id, so two services on one host that matched the same
+        advisory do not each carry a copy of it.
 
         Returns:
-            dict: The report payload, including an 'evidence' list.
+            dict: The report payload.
         """
-        evidence = retrieve_evidence(self.full_discovery_result)
-        evidence_block = format_evidence(evidence)
+        lookup = lookup_advisories(self.full_discovery_result)
+        evidence_block = format_evidence(lookup.records)
         discoveries = self.summarize_discoveries(evidence_block)
         advise = self.advise_attack(evidence_block)
 
         self.logger.info(AdvisorConstants.HTML_REPORT)
+
+        finding = self.finding or self._finding_from_discovery()
+        finding.advisories = list(lookup.records)
+        finding.advisory_reason = "" if lookup.records else lookup.reason
+        self.advisories = HostAdvisories(finding.host)
+        self.advisories.add(finding.port, lookup.records)
 
         self.full_discovery_result = json.loads(self.full_discovery_result)
         if "script" in self.full_discovery_result:
@@ -246,9 +259,20 @@ class Advisor(LLMClient):
 
         return {
             "title": self.title,
-            "exploits": list(self.exploits),
+            "finding": finding.to_dict(),
             "discoveries": discoveries,
             "advise": advise,
-            "evidence": evidence,
             "full_discovery_result": self.full_discovery_result
         }
+
+    def _finding_from_discovery(self) -> Finding:
+        """
+        Builds a finding when the caller did not supply one, so the payload always has the same shape.
+
+        Returns:
+            Finding: A finding with no candidates.
+        """
+        parsed = json.loads(self.full_discovery_result) if isinstance(self.full_discovery_result, str) else {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        return Finding.from_identity(identity_from_result(parsed))
