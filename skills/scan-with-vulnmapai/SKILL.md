@@ -17,35 +17,39 @@ Run only against a target the user named in this conversation. Ask for the IP or
 
 Work from a VulnMapAI checkout. If this conversation is not already in that repo, ask the user for the checkout path. Do not clone the repo or install nmap or Metasploit yourself.
 
-`.env` in that checkout must define `LLM_URL` and `LLM_KEY` (see `.env.example`). If either is missing, the report writer prompts on stdin while saving the first report, and that prompt never times out. Set both before you start. Do not write keys into a tracked file. `BASETEN_API_KEY` is optional. Without it, candidate order falls back to the local name and description score and the scan still finishes.
+`.env` in that checkout must define `LLM_URL` and `LLM_KEY` (see `.env.example`). If either is missing, the report writer prompts on stdin while preparing the first report, and that prompt never times out. Set both before you start. Do not write keys into a tracked file. `BASETEN_API_KEY` is optional. Without it, candidate order falls back to the local name and description score and the scan still finishes.
 
 ## Run the scan
 
 Prefer the local interpreter when `nmap` is on `PATH`:
 
 ```bash
-.venv/bin/python main.py <ip-or-cidr> --top_ports 500
+.venv/bin/python main.py --scope <ip-or-cidr> --top_ports 500
 ```
+
+`--scope` is required. Repeat it for more than one network. It accepts IPs and CIDRs and rejects hostnames. Do not pass positional targets.
 
 Use `python` only when `.venv/bin/python` does not exist.
 
-When `nmap` is missing, run the published image from the checkout. Its entrypoint is already `python /app/main.py`, so the target and flags append. Do not override the entrypoint to bash. If `quantumcrack/vulnmapai-final:latest` is not on the machine, tell the user. Do not build the image unless they ask.
+When `nmap` is missing, run the published image from the checkout. Its entrypoint is already `python /app/main.py`, so the flags append. Do not override the entrypoint to bash. If `quantumcrack/vulnmapai-final:latest` is not on the machine, tell the user. Do not build the image unless they ask.
 
 ```bash
-docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmapai-final:latest <ip-or-cidr> --top_ports 500
+docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmapai-final:latest --scope <ip-or-cidr> --top_ports 500
 ```
 
 `--top_ports` defaults to 300 and must be from 1 through 8367. Omit `--authorize-module`. Without that flag the run ranks candidates and launches nothing.
 
-Start the command in the background. After the reports are written the process stays up and serves http://localhost:1337/. A still-running process is the normal end state, not a hang. Read `report/*.json` once the files exist. Stop the process when the user is done with the viewer.
+Start the command in the background. After the run is written the process stays up and serves http://localhost:1337/. A still-running process is the normal end state, not a hang. Stop the process when the user is done with the viewer.
+
+Pass `--no-serve` when the user does not want the page. The process then writes the run and exits. Exit 0 means the scan finished. A non-zero exit means it failed.
 
 ## Read the report
 
-A scan deletes every `report/*.json` before it writes new ones. Do not summarize a file left from an earlier run.
+Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
 
-One file is written per discovered service. The filename is the product and version joined by a space, such as `Apache httpd 2.4.49.json`. Two hosts advertising the same product and version share that filename, so the file holds the last one written. Use `full_discovery_result` for the host and port that file actually describes.
+One JSON file is written per discovered service, named `<host>_<port>.json`, for example `10.0.0.5_80.json`. The file appears only after its payload is complete. A host outside `--scope` is not written.
 
-Each file has these keys:
+Each service file has these keys:
 
 | Key | What to tell the user |
 |---|---|

@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 
 from flask import (
@@ -13,6 +12,7 @@ from advising.qa import ReportQuestionAnswerer, ReportQuestionError, exploit_lin
 from advising.retrieval import sanitize_evidence
 from config import REPORT_DIR
 from constants import RetrievalConstants
+from orchestration.run_store import list_runs, run_directory, service_filenames, service_path
 
 app = Flask(__name__)
 
@@ -25,76 +25,104 @@ app.jinja_env.globals['nvd_notice'] = RetrievalConstants.NVD_NOTICE
 app.jinja_env.globals['no_evidence_message'] = RetrievalConstants.NO_EVIDENCE
 
 
-def _report_path(filename: str) -> Path:
+def _report_root() -> Path:
     """
-    Resolves a report filename inside the report folder.
-
-    Report names come straight from the URL, so the resolved path is checked to still live in the report
-    folder: without that, '/report/../../etc/passwd' style names would escape it.
-
-    Args:
-        filename (str): The report filename as requested.
-
     Returns:
-        Path: The report path, guaranteed to be inside the report folder.
-
-    Raises:
-        FileNotFoundError: If the name is not a file directly inside the report folder.
+        Path: The configured report directory.
     """
-    folder = Path(app.config['REPORT_FOLDER']).resolve()
-    candidate = (folder / filename).resolve()
-
-    if candidate.parent != folder or candidate.suffix != '.json' or not candidate.is_file():
-        raise FileNotFoundError(filename)
-    return candidate
+    return Path(app.config['REPORT_FOLDER'])
 
 
-def _load_report(filename: str) -> dict:
+def _load_report(run_id: str, filename: str) -> dict:
     """
-    Reads and parses one report file from the report folder.
+    Reads and parses one service report from a run directory.
 
     Args:
-        filename (str): The report filename as requested.
+        run_id (str): The run directory name.
+        filename (str): The service filename as requested.
 
     Returns:
         dict: The report payload.
+
+    Raises:
+        FileNotFoundError: If the run or the file is not inside the report folder.
+        ValueError: If the file is not JSON.
     """
-    return json.loads(_report_path(filename).read_text())
+    return json.loads(service_path(_report_root(), run_id, filename).read_text())
+
+
+def _render_index(run_id=None):
+    """
+    Renders the scan list, opening one run.
+
+    With no run id, the newest start time is opened. A requested id that is not a run is a 404.
+
+    Args:
+        run_id (str): Run directory name, or None to open the latest.
+
+    Returns:
+        The rendered index, or a 404 response.
+    """
+    root = _report_root()
+    runs = list_runs(root)
+    if run_id is None:
+        current = runs[0] if runs else None
+    else:
+        current = next((item for item in runs if item['id'] == run_id), None)
+        if current is None:
+            return 'Scan not found.', 404
+
+    services = []
+    if current is not None:
+        try:
+            services = service_filenames(run_directory(root, current['id']))
+        except FileNotFoundError:
+            return 'Scan not found.', 404
+
+    return render_template('index.html', runs=runs, current=current, services=services)
 
 
 @app.route('/')
 def index():
     """
-    Serve the main index page which displays a list of all HTML reports.
-
-    The function scans the report folder as specified in the app's configuration
-    for all HTML files and then renders them in the `index.html` template.
+    Lists kept scans and opens the latest one.
 
     Returns:
-        Rendered HTML template with the list of HTML report files.
+        Rendered HTML for the newest run, or an empty state when no run has been written.
     """
-    files = [f for f in os.listdir(app.config['REPORT_FOLDER']) if f.endswith('.json')]
-    return render_template("index.html", files=files)
+    return _render_index()
 
 
-@app.route('/report/<path:filename>')
-def serve_report(filename):
+@app.route('/run/<run_id>')
+def show_run(run_id):
     """
-    Serves a specific report file from the configured report directory.
+    Opens one kept scan.
 
     Returns:
-        The rendered report page, or a 404 when the name does not name a report in the report folder.
+        Rendered HTML for that run, or a 404 when the id is not a run directory.
+    """
+    return _render_index(run_id)
+
+
+@app.route('/run/<run_id>/<filename>')
+def serve_report(run_id, filename):
+    """
+    Serves one service report from a run directory.
+
+    Returns:
+        The rendered report page, or a 404 when the name does not name a service file in that run.
     """
     try:
-        kwargs = _load_report(filename)
+        kwargs = _load_report(run_id, filename)
     except (OSError, ValueError):
-        return "Report not found.", 404
+        return 'Report not found.', 404
 
     if isinstance(kwargs, dict):
         # Drop non-HTTP URLs before they can become hrefs. Older reports have no evidence key.
-        kwargs["evidence"] = sanitize_evidence(kwargs.get("evidence"))
+        kwargs['evidence'] = sanitize_evidence(kwargs.get('evidence'))
+        kwargs['run_id'] = run_id
 
-    return render_template("report_template.html", **kwargs)
+    return render_template('report_template.html', **kwargs)
 
 
 def _is_trusted_json_request() -> bool:
@@ -118,10 +146,10 @@ def _is_trusted_json_request() -> bool:
     return origin.rstrip('/') == request.host_url.rstrip('/')
 
 
-@app.route('/report/<path:filename>/ask', methods=['POST'])
-def ask_report_question(filename):
+@app.route('/run/<run_id>/<filename>/ask', methods=['POST'])
+def ask_report_question(run_id, filename):
     """
-    Answers a question about one report and returns the answer as JSON for in-page display.
+    Answers a question about one service report and returns the answer as JSON for in-page display.
 
     The report is re-read from disk rather than accepted from the request, so the model only sees scan
     output this server generated. Answers are returned as plain text in JSON, which lets the browser
@@ -131,7 +159,7 @@ def ask_report_question(filename):
         Response: {'answer': str} on success, or {'error': str} with a 4xx/5xx status.
     """
     try:
-        report = _load_report(filename)
+        report = _load_report(run_id, filename)
     except (OSError, ValueError):
         return jsonify({'error': 'Report not found.'}), 404
 

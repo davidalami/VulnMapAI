@@ -2,17 +2,41 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Report Index</title>
+    <title>Scans</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/css/materialize.min.css">
 </head>
 <body>
     <div class="container">
-        <h4 class="center-align">Report Index</h4>
-        <ul class="collection">
-            {% for file in files %}
-                <li class="collection-item"><a href="/report/{{ file }}">{{ file }}</a></li>
-            {% endfor %}
-        </ul>
+        <h4 class="center-align">Scans</h4>
+        {% if not runs %}
+            <p class="center-align">No scans yet.</p>
+        {% else %}
+            <ul class="collection">
+                {% for run in runs %}
+                    <li class="collection-item">
+                        <a href="/run/{{ run.id }}">{{ run.start }} — {{ run.targets | join(', ') }}</a>
+                        <span class="grey-text">{{ run.status }}</span>
+                        {% if current and run.id == current.id %}
+                            <span class="grey-text">(open)</span>
+                        {% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+
+            <h5>{{ current.targets | join(', ') }}</h5>
+            <p>Status: {{ current.status }}</p>
+            <p>Started: {{ current.start }}</p>
+            <p>Finished: {{ current.finish or "not yet" }}</p>
+            <ul class="collection">
+                {% for file in services %}
+                    <li class="collection-item">
+                        <a href="/run/{{ current.id }}/{{ file }}">{{ file }}</a>
+                    </li>
+                {% else %}
+                    <li class="collection-item">No services were recorded.</li>
+                {% endfor %}
+            </ul>
+        {% endif %}
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>

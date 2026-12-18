@@ -61,31 +61,32 @@ docker run -it \
     --entrypoint=/bin/bash -p 1337:1337 quantumcrack/vulnmapai-final:latest
 ```
 - Run `tmux`, then `openvpn lab_your_username.ovpn`, then `Ctrl+b` and `d`, you should be back to the main terminal
-- Run ```python main.py TRYHACKME_MACHINE_IP --top_ports 500```. Happy hacking!
+- Run ```python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500```. Happy hacking!
 
 #### For developers:
 - Clone the project and change directory ```git clone https://github.com/davidalami/VulnMapAI.git && cd ./VulnMapAI```
 - Build the image ```DOCKER_BUILDKIT=1 docker build -f build/final_image/Dockerfile -t quantumcrack/vulnmapai-final:latest .```
 - Run the image in interactive mode, passing your LLM settings via the `.env` file (see [LLM configuration](#llm-configuration))
 ```docker run -it --entrypoint=/bin/bash --env-file .env  -v $(pwd):/app -p 1337:1337 quantumcrack/vulnmapai-final:latest ```
-- Pass target IP addresses to the python script, like ```python main.py 127.0.0.1 --top_ports 500``` and make yourself a coffee!
+- Pass an IP or CIDR with `--scope`, like ```python main.py --scope 127.0.0.1 --top_ports 500``` and make yourself a coffee!
 
 #### Active exploitation (opt-in)
 Two passes, so you never guess module paths:
 
 1. **Discover (default):** no `--authorize-module` — scans and ranks candidates ([Candidate ranking](#candidate-ranking)) into the report at http://localhost:1337/, but launches nothing.
    ```
-   python main.py TRYHACKME_MACHINE_IP --top_ports 500
+   python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500
    ```
 2. **Authorize:** copy a candidate's path (shown as `module/path [version-confirmed]`) and re-run to execute it (repeatable):
    ```
-   python main.py TRYHACKME_MACHINE_IP --top_ports 500 --authorize-module unix/ftp/proftpd_modcopy_exec
+   python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500 --authorize-module unix/ftp/proftpd_modcopy_exec
    ```
 Only version-confirmed, allowlisted modules are executed.
 
 #### Accessing the report
-Once the scanning process completes, the web application powered by Flask becomes accessible. 
+Once the scanning process completes, the web application powered by Flask becomes accessible.
 You can view the generated report by opening your web browser and navigating to http://localhost:1337/.
+The page lists every scan kept under `report/` and opens the latest. Each scan is its own directory: `run.json` records the targets, the start and finish times, and a status of `running`, `completed`, or `failed`. Each service is a `<host>_<port>.json` file, written only after its contents are complete. Older scans stay on disk. Pass `--no-serve` to write the run and exit instead of leaving the viewer up. The process exits 0 when the scan finished and non-zero when it failed.
 
 #### Asking questions about a report
 Each report page has an **Ask about this report** form. Type a question and the answer appears inline,
@@ -136,7 +137,7 @@ Claude Code, Cursor, and Codex can run a scan or an interactive assessment witho
 npx skills add davidalami/VulnMapAI
 ```
 
-Agents working in this checkout also read [AGENTS.md](AGENTS.md). The default skill is a batch scan that writes `report/*.json`. The interactive loop is a separate skill and waits for confirmation before each network action.
+Agents working in this checkout also read [AGENTS.md](AGENTS.md). The default skill is a batch scan that writes a run directory under `report/`. The interactive loop is a separate skill and waits for confirmation before each network action.
 
 ## Support
 If you find any bugs or have feature requests, please open an issue detailing the bug or feature.
