@@ -1,102 +1,98 @@
-from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-
-@dataclass
-class Discovery:
-    """One open port found on a host, with whatever service detail nmap reported."""
-
-    host: str
-    port: int
-    name: str = ""
-    product: str = ""
-    version: str = ""
-
-    @property
-    def service(self) -> str:
-        """
-        The service label used for exploit matching.
-
-        Returns:
-            str: The product name when known, otherwise the nmap service name.
-        """
-        return self.product or self.name or "unknown"
-
-    def describe(self) -> str:
-        """
-        Renders the discovery as one readable line.
-
-        Returns:
-            str: 'host:port service version'.
-        """
-        version = f" {self.version}" if self.version else ""
-        return f"{self.host}:{self.port} {self.service}{version}"
+from advising.finding import Finding, identity_from_result
 
 
-@dataclass
 class AssessmentState:
     """
     What has been learned so far, and what has been authorized.
 
     This is the model's only view of the assessment: the planner is given a rendering of this state, so
     it reasons over facts this tool recorded rather than over anything re-sent from a conversation.
+
+    Findings are the same shape the batch report writes, so a suggestion, a version match, and a
+    confirmed run mean the same thing in both modes.
     """
 
-    scope_description: str
-    discoveries: Dict[Tuple[str, int], Discovery] = field(default_factory=dict)
-    exploit_candidates: Dict[Tuple[str, int], List[str]] = field(default_factory=dict)
-    execution_results: Dict[Tuple[str, int], List[str]] = field(default_factory=dict)
-    notes: List[str] = field(default_factory=list)
+    def __init__(self, scope_description: str, findings: Optional[Dict[Tuple[str, int], Finding]] = None,
+                 notes: Optional[List[str]] = None):
+        """
+        Args:
+            scope_description (str): The authorized scope, for display.
+            findings (dict): Findings keyed by (host, port). Mostly for tests.
+            notes (list): Short notes about what happened. Mostly for tests.
+        """
+        self.scope_description = scope_description
+        self.findings = dict(findings or {})
+        self.notes = list(notes or [])
 
-    def record_scan(self, host: str, results: List[dict]) -> List[Discovery]:
+    def record_scan(self, host: str, results: List[dict]) -> List[Finding]:
         """
         Records scan output, replacing any earlier view of that host.
 
+        The nmap script output is kept as part of the finding identity, so a later advisory lookup
+        reads the same CVE ids the batch report would.
+
         Args:
             host (str): The scanned host.
-            results (List[dict]): Raw scanner dicts with port/name/product/version keys.
+            results (List[dict]): Raw scanner dicts with port/name/product/version/script keys.
 
         Returns:
-            List[Discovery]: The discoveries recorded for this host.
+            List[Finding]: The findings recorded for this host.
         """
         # Drop stale entries for this host so a re-scan cannot leave ghost ports behind.
-        for key in [key for key in self.discoveries if key[0] == host]:
-            del self.discoveries[key]
+        for key in [key for key in self.findings if key[0] == host]:
+            del self.findings[key]
 
         recorded = []
         for result in results:
-            discovery = Discovery(
-                host=host,
-                port=int(result["port"]),
-                name=result.get("name") or "",
-                product=result.get("product") or "",
-                version=result.get("version") or "",
-            )
-            self.discoveries[(host, discovery.port)] = discovery
-            recorded.append(discovery)
+            identity = identity_from_result({**result, "host": host})
+            finding = Finding.from_identity(identity)
+            self.findings[(host, finding.port)] = finding
+            recorded.append(finding)
         return recorded
 
-    def record_candidates(self, host: str, port: int, candidates: List[str]) -> None:
+    def record_advisories(self, host: str, port: int, records: List[dict], reason: str = "") -> None:
         """
-        Records ranked exploit candidates for a host and port.
+        Records the advisories retrieved for one finding, or why there are none.
 
         Args:
             host (str): The host.
             port (int): The port.
-            candidates (List[str]): Ranked candidate descriptions.
+            records (List[dict]): Advisory records as produced by the retrieval module.
+            reason (str): Why no record was retrieved, when the list is empty.
         """
-        self.exploit_candidates[(host, port)] = list(candidates)
+        finding = self.findings.get((host, port))
+        if finding is None:
+            return
+        finding.advisories = list(records or [])
+        finding.advisory_reason = "" if finding.advisories else reason
 
-    def record_execution(self, host: str, port: int, outcomes: List[str]) -> None:
+    def record_candidates(self, host: str, port: int, candidates: List[dict]) -> None:
         """
-        Records the outcome of an authorized module run.
+        Records ranked exploit candidates for a finding.
 
         Args:
             host (str): The host.
             port (int): The port.
-            outcomes (List[str]): One line per attempted module.
+            candidates (List[dict]): Candidate dicts with path, version_confirmed, and relevance.
         """
-        self.execution_results.setdefault((host, port), []).extend(outcomes)
+        finding = self.findings.get((host, port))
+        if finding is not None:
+            finding.candidates = list(candidates)
+
+    def record_proof_of_concept(self, host: str, port: int, proof: Optional[dict]) -> None:
+        """
+        Records that an authorized module returned a session.
+
+        Args:
+            host (str): The host.
+            port (int): The port.
+            proof (Optional[dict]): The module and detail, or None when no session opened.
+        """
+        finding = self.findings.get((host, port))
+        if finding is not None:
+            finding.proof_of_concept = proof
 
     def add_note(self, note: str) -> None:
         """
@@ -107,22 +103,22 @@ class AssessmentState:
         """
         self.notes.append(note)
 
-    def find_discovery(self, host: str, port: Optional[int] = None) -> Optional[Discovery]:
+    def find_discovery(self, host: str, port: Optional[int] = None) -> Optional[Finding]:
         """
-        Looks up a recorded discovery.
+        Looks up a recorded finding.
 
         Args:
             host (str): The host to look for.
             port (Optional[int]): The port; when omitted, the first recorded port on that host is used.
 
         Returns:
-            Optional[Discovery]: The matching discovery, if any.
+            Optional[Finding]: The matching finding, if any.
         """
         if port is not None:
-            return self.discoveries.get((host, port))
-        for (recorded_host, _port), discovery in self.discoveries.items():
+            return self.findings.get((host, port))
+        for (recorded_host, _port), finding in self.findings.items():
             if recorded_host == host:
-                return discovery
+                return finding
         return None
 
     def is_empty(self) -> bool:
@@ -130,45 +126,55 @@ class AssessmentState:
         Reports whether anything has been discovered yet.
 
         Returns:
-            bool: True when there is no recorded discovery.
+            bool: True when there is no recorded finding.
         """
-        return not self.discoveries
+        return not self.findings
 
     def render(self, max_lines: int = 40) -> str:
         """
         Renders the state as compact text for the planner prompt.
 
         Args:
-            max_lines (int): Cap on discovery lines, so a large scan cannot flood the prompt.
+            max_lines (int): Cap on finding lines, so a large scan cannot flood the prompt.
 
         Returns:
             str: A plain-text summary of the assessment so far.
         """
         lines = [f"Authorized scope: {self.scope_description}"]
 
-        if self.discoveries:
+        if self.findings:
             lines.append("Discovered services:")
-            discoveries = list(self.discoveries.values())[:max_lines]
-            lines.extend(f"- {discovery.describe()}" for discovery in discoveries)
-            if len(self.discoveries) > max_lines:
-                lines.append(f"- ... and {len(self.discoveries) - max_lines} more")
+            findings = list(self.findings.values())[:max_lines]
+            lines.extend(f"- {_render_finding(finding)}" for finding in findings)
+            if len(self.findings) > max_lines:
+                lines.append(f"- ... and {len(self.findings) - max_lines} more")
         else:
             lines.append("Discovered services: none yet")
-
-        if self.exploit_candidates:
-            lines.append("Exploit candidates already listed:")
-            for (host, port), candidates in list(self.exploit_candidates.items())[:max_lines]:
-                top = candidates[0] if candidates else "none"
-                lines.append(f"- {host}:{port}: {len(candidates)} candidate(s), best: {top}")
-
-        if self.execution_results:
-            lines.append("Module runs so far:")
-            for (host, port), outcomes in list(self.execution_results.items())[:max_lines]:
-                for outcome in outcomes:
-                    lines.append(f"- {host}:{port} {outcome}")
 
         if self.notes:
             lines.append("Other notes:")
             lines.extend(f"- {note}" for note in self.notes[-max_lines:])
 
         return "\n".join(lines)
+
+
+def _render_finding(finding: Finding) -> str:
+    """
+    Renders one finding with its status, its best candidate, and any advisory.
+
+    Args:
+        finding (Finding): The finding to render.
+
+    Returns:
+        str: One line for the planner.
+    """
+    parts = [finding.describe(), f"status: {finding.status}"]
+    if finding.candidates:
+        parts.append(f"{len(finding.candidates)} candidate(s), best: {finding.candidates[0]['path']}")
+    if finding.advisory_ids:
+        parts.append("advisories: " + ", ".join(finding.advisory_ids))
+    elif finding.advisory_reason:
+        parts.append("no advisory: " + finding.advisory_reason)
+    if finding.proof_of_concept:
+        parts.append(f"session via {finding.proof_of_concept['module']}")
+    return "; ".join(parts)

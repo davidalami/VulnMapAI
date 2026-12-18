@@ -29,11 +29,11 @@ docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmap
 
 The process stays up after a finished scan and serves http://localhost:1337/. Pass `--no-serve` to write the run and exit instead. Exit 0 means the scan finished. A non-zero exit means it failed.
 
-Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
+Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`), plus `advisories`: every advisory retrieved in the run, once per host, with the ports that matched. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
 
 One JSON file is written per discovered service, named `<host>_<port>.json`, and only after its payload is complete. A host outside `--scope` is not written.
 
-The payload keys are `title`, `exploits`, `discoveries`, `advise`, `evidence`, and `full_discovery_result`. Summarize from `evidence` and the ranked `exploits`. A high rank does not authorize execution.
+The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_discovery_result`. The `finding` is the record: an `identity` (host, port, protocol, product, version, script output), `candidates` (`path`, `version_confirmed`, `relevance`, best first), `advisory_ids` naming records in `run.json`, `advisory_reason` when the lookup produced nothing, a `status` of `ranked`, `version-confirmed`, or `executed`, and `proof_of_concept`, which is null unless an authorized module returned a session. The ranked candidates are kept whether or not execution was authorized. A high rank does not authorize execution.
 
 ## Interactive assessment
 

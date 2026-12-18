@@ -1,6 +1,7 @@
 import json
 from typing import Any, Dict
 
+from advising.finding import candidate_lines
 from advising.llm import LLMClient, LLMConfigurationError, LLMRequestError, load_prompts
 from advising.retrieval import format_evidence
 from utils.logger import Logger
@@ -17,22 +18,19 @@ class ReportQuestionError(RuntimeError):
 
 def exploit_lines(exploits) -> list:
     """
-    Normalizes a report's exploits field to a list of display strings.
+    Normalizes a report's exploits or candidates field to a list of display strings.
 
-    Reports written before the field became a list stored one '<br>'-joined string, and rendering a string
-    with Jinja's join() iterates its characters, so both shapes are accepted here.
+    Candidates are fields now, so a dict is rendered with its confidence and relevance. Reports written
+    before that change stored one '<br>'-joined string, and rendering a string with Jinja's join()
+    iterates its characters, so both shapes are accepted here.
 
     Args:
-        exploits: A list of exploit descriptions, a '<br>'-joined string, or None.
+        exploits: A list of candidate dicts, a list of strings, a '<br>'-joined string, or None.
 
     Returns:
         list: One string per exploit, with empty entries dropped.
     """
-    if not exploits:
-        return []
-    if isinstance(exploits, str):
-        exploits = exploits.split('<br>')
-    return [str(exploit).strip() for exploit in exploits if str(exploit).strip()]
+    return candidate_lines(exploits)
 
 
 def build_report_context(report: Dict[str, Any]) -> str:
@@ -48,13 +46,17 @@ def build_report_context(report: Dict[str, Any]) -> str:
     Returns:
         str: The report rendered as labelled sections, truncated to ReportQaConstants.MAX_CONTEXT_CHARS.
     """
+    finding = report.get('finding') if isinstance(report.get('finding'), dict) else {}
     sections = [
         ("Report title", report.get('title') or "unknown"),
         # Near the top so a long raw scan cannot push the citations past the context cap.
         ("Evidence", format_evidence(report.get('evidence'))),
+        ("Finding status", finding.get('status') or "unknown"),
+        ("Advisory lookup", finding.get('advisory_reason') or "an advisory was retrieved"),
         ("Discovery summary", report.get('discoveries') or "unavailable"),
         ("Attack advice", report.get('advise') or "unavailable"),
-        ("Exploit candidates", "\n".join(exploit_lines(report.get('exploits'))) or "none"),
+        ("Exploit candidates", "\n".join(
+            exploit_lines(report.get('exploits') or finding.get('candidates'))) or "none"),
         ("Raw scan result", json.dumps(report.get('full_discovery_result') or {}, indent=2, default=str)),
     ]
     context = "\n\n".join(f"## {heading}\n{body}" for heading, body in sections)

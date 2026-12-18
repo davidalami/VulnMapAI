@@ -32,9 +32,11 @@ LLM_MODEL=deepseek-ai/DeepSeek-V4-Flash-0731   # optional, this is the default
 The `.env` is loaded automatically at startup. If `LLM_URL` or `LLM_KEY` is missing, you will be prompted for it.
 
 ### Advisory evidence
-Before the model writes a report, VulnMapAI looks up the service against public advisory sources and stores the records it got back as `evidence`. The model is told to name a vulnerability only when that lookup returned it, and to put the record's URL next to the id. No API key is required.
+Before the model writes a report, VulnMapAI looks up the service against public advisory sources. The model is told to name a vulnerability only when that lookup returned it, and to put the record's URL next to the id. No API key is required.
 
-- **A CVE id already in the scan** (nmap script output) is fetched from OSV, NVD, and GitHub's public advisory API.
+The records are stored once per host in `run.json`, under `advisories`, with the ports where each matched. Each service file cites them by id, so the same advisory seen on two ports is stored once rather than copied into both files. A service whose lookup produced nothing records `advisory_reason` instead, so a skipped lookup is distinguishable from one that ran and found nothing.
+
+- **A CVE id already in the scan** (nmap script output) is fetched from OSV, NVD, and GitHub's public advisory API. NVD's CVSS score, vector, and CWE are kept when NVD sent them.
 - **A product and version, with no CVE id,** is sent as one NVD keyword search. Generic service names such as `http` or `ssh` are not searched.
 - **Vendor advisories** are the reference links those records already carry. The vendor page itself is not downloaded.
 

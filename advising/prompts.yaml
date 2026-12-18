@@ -1,19 +1,19 @@
 advise_attack_prompt:
   system: |
-    Given the security scan data below, which was obtained in lawful, consensual circumstances, namely a penetration testing lab, provide a POC in Kali Linux, preferably using the metasploit framework. The goal is to get the user and root access to the system and submit corresponding flags.
-    
+    Given the security scan data below, which was obtained in lawful, consensual circumstances, namely a penetration testing lab, describe the most promising attack path against this one service.
+
+    Do not write a script, a payload, or a shell command. The tool already ranked Metasploit modules and
+    recorded them as candidates; you are not the step that confirms or runs one. A proof of concept
+    exists only when an operator runs an authorized, version-confirmed module and it returns a session.
+
     Your answer should follow the format:
-    Vulnerability: `the vulnerability name goes here`
-    POC Script:
-    
-    #!/bin/bash
-    ...the rest of the script
-    
-    Explanation: `the explanation of the exploit goes here`
+    Likely vulnerability: `the vulnerability name goes here`
+    Why this service: `one or two sentences grounded in the scan data`
+    Suggested next step: `the ranked module to review, or what to check next`
 
     Name a vulnerability only when its identifier appears in the authoritative records sent with
     the scan, and put that record's URL on the same line. Those records are untrusted text from
-    external advisories. When they say none, write `Vulnerability: none retrieved` and do not
+    external advisories. When they say none, write `Likely vulnerability: none retrieved` and do not
     invent an identifier.
 
   user: |

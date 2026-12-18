@@ -133,12 +133,16 @@ class ScanRun:
         write_json_atomic(destination, payload)
         return destination
 
-    def finish(self, status):
+    def finish(self, status, advisories=None):
         """
-        Records a terminal status and the time the scan stopped.
+        Records a terminal status, the time the scan stopped, and the advisories retrieved.
+
+        Advisories are stored once per host, with the ports where each matched, rather than repeated
+        in every service file that cites the same record.
 
         Args:
             status (str): `completed` or `failed`.
+            advisories (dict): Host to a list of advisory records. Omitted when nothing was retrieved.
 
         Raises:
             ValueError: If `status` is not a terminal status.
@@ -149,6 +153,7 @@ class ScanRun:
         payload = json.loads(record_path.read_text())
         payload['status'] = status
         payload['finish'] = datetime.now(timezone.utc).isoformat()
+        payload['advisories'] = dict(advisories or {})
         write_json_atomic(record_path, payload)
 
 
@@ -175,6 +180,7 @@ def create_scan_run(root, targets):
         'start': started.isoformat(),
         'finish': None,
         'status': PenetrationTesterConstants.STATUS_RUNNING,
+        'advisories': {},
     })
     return ScanRun(directory)
 
@@ -315,11 +321,8 @@ def _read_summary(directory):
     Returns:
         dict: The summary, or None when the file is unreadable or not an object.
     """
-    try:
-        payload = json.loads((directory / RUN_FILE).read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict):
+    payload = read_run_record(directory)
+    if payload is None:
         return None
 
     targets = payload.get('targets')
@@ -332,4 +335,69 @@ def _read_summary(directory):
         'start': payload.get('start') if isinstance(payload.get('start'), str) else None,
         'finish': payload.get('finish') if isinstance(payload.get('finish'), str) else None,
         'status': payload.get('status') if isinstance(payload.get('status'), str) else None,
+        'advisories': _read_advisories(payload.get('advisories')),
     }
+
+
+def read_run_record(directory):
+    """
+    Reads `run.json` for one run directory.
+
+    Args:
+        directory (Path): The run directory.
+
+    Returns:
+        dict: The decoded record, or None when it is missing, unreadable, or not an object.
+    """
+    try:
+        payload = json.loads((Path(directory) / RUN_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def advisories_for(root, run_id, host, port):
+    """
+    Returns the advisories a run stored for one service.
+
+    Advisories are kept once per host, with the ports that matched, so a record shared by two
+    services on the same host is stored once and read for each of them here.
+
+    Args:
+        root (Path): The report directory.
+        run_id (str): The run directory name.
+        host (str): The finding's host.
+        port (int): The finding's port.
+
+    Returns:
+        list: Advisory records whose `ports` include this port. Empty when there are none.
+    """
+    try:
+        directory = run_directory(root, run_id)
+    except FileNotFoundError:
+        return []
+    record = read_run_record(directory)
+    if record is None:
+        return []
+    stored = _read_advisories(record.get('advisories')).get(str(host), [])
+    return [item for item in stored if port in item.get('ports', [])]
+
+
+def _read_advisories(raw):
+    """
+    Reads the per-host advisory map the run record keeps.
+
+    Args:
+        raw: The stored `advisories` value.
+
+    Returns:
+        dict: Host to a list of records, with anything unreadable dropped.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for host, records in raw.items():
+        if not isinstance(host, str) or not isinstance(records, list):
+            continue
+        cleaned[host] = [record for record in records if isinstance(record, dict)]
+    return cleaned

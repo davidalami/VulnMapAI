@@ -11,10 +11,26 @@
         <p><a href="/run/{{ run_id }}">Back to this scan</a></p>
         <h1 class="center-align">{{ title }}</h1>
         <div class="section">
+            <h2 class="header">Finding:</h2>
+            <div class="divider"></div>
+            {% set finding = finding | default({}) %}
+            {% set identity = finding.identity | default({}) %}
+            <p>Status: {{ finding.status | default("unknown") }}</p>
+            {% if identity %}
+                <p>{{ identity.host }}:{{ identity.port }} {{ identity.protocol }} —
+                   {{ identity.product or identity.service }} {{ identity.version }}</p>
+            {% endif %}
+            {% if finding.proof_of_concept %}
+                <p>Confirmed run: {{ finding.proof_of_concept.module }} ({{ finding.proof_of_concept.detail }})</p>
+            {% else %}
+                <p>No confirmed run: a proof of concept exists only after an authorized module returns a session.</p>
+            {% endif %}
+        </div>
+        <div class="section">
             <h2 class="header">Discovery summary:</h2>
             <div class="divider"></div>
             <div class="section">
-                {% for exploit in exploit_lines(exploits) %}
+                {% for exploit in exploit_lines(exploits | default(finding.candidates)) %}
                     <p>{{ exploit }}</p>
                 {% endfor %}
                 <p>{{ discoveries }}</p>
@@ -29,6 +45,13 @@
                     <a href="{{ item.url }}" rel="noopener noreferrer">{{ item.id }}</a>
                     ({{ item.source }})
                 </p>
+                {% if item.score %}
+                    <p>CVSS {{ item.score.score }} {{ item.score.severity }}
+                       {% if item.score.vector %}({{ item.score.vector }}){% endif %}</p>
+                {% endif %}
+                {% if item.cwe %}
+                    <p>{{ item.cwe | join(', ') }}</p>
+                {% endif %}
                 {% if item.title and item.title != item.id %}
                     <p>{{ item.title }}</p>
                 {% endif %}
@@ -38,6 +61,9 @@
                 {% endfor %}
             {% else %}
                 <p>{{ no_evidence_message }}</p>
+                {% if finding.advisory_reason %}
+                    <p class="grey-text">{{ finding.advisory_reason }}</p>
+                {% endif %}
             {% endfor %}
             <p class="grey-text">{{ nvd_notice }}</p>
         </div>

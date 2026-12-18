@@ -5,8 +5,10 @@ import pytest
 
 import main
 import webapp.app as webapp
+from advising.finding import HostAdvisories
 from attack.scope import ScopeError, TargetScope
-from constants import PenetrationTesterConstants
+from constants import PenetrationTesterConstants, RetrievalConstants
+from exploit.metasploit import ExploitCandidate, ExploitOutcome, ExploitRun
 from orchestration.pentest import PenetrationTester
 from orchestration.run_store import (
     create_scan_run,
@@ -87,30 +89,41 @@ class RecordingExploitManager:
     """Records ranking calls and never starts Metasploit."""
 
     seen = []
+    runs = []
 
     def __init__(self):
         pass
 
     def exploit_target(self, target, product, version, authorized_modules=None):
         RecordingExploitManager.seen.append((target, product, version, authorized_modules))
-        return ['unix/http/example [service-only (unconfirmed)]']
+        return ExploitOutcome(
+            candidates=[ExploitCandidate(path='unix/http/example', name='example',
+                                         version_confirmed=False, relevance=3)],
+            runs=list(RecordingExploitManager.runs),
+        )
 
 
 class RecordingAdvisor:
     """Returns a finished payload without calling an LLM or an advisory API."""
 
-    def __init__(self, discovery_result, title, exploits):
+    records = []
+    reason = RetrievalConstants.REASON_NONE_FOUND
+
+    def __init__(self, discovery_result, title, finding=None):
         self.discovery_result = discovery_result
         self.title = title
-        self.exploits = list(exploits)
+        self.finding = finding
+        self.advisories = HostAdvisories(getattr(finding, 'host', '') or '')
+        self.advisories.add(getattr(finding, 'port', 0), RecordingAdvisor.records)
 
     def prepare_report(self):
+        self.finding.advisories = list(RecordingAdvisor.records)
+        self.finding.advisory_reason = '' if self.finding.advisories else RecordingAdvisor.reason
         return {
             'title': self.title,
-            'exploits': self.exploits,
+            'finding': self.finding.to_dict(),
             'discoveries': 'summary',
             'advise': 'advice',
-            'evidence': [],
             'full_discovery_result': json.loads(self.discovery_result),
         }
 
@@ -128,6 +141,9 @@ def batch(monkeypatch, tmp_path):
     ScriptedScanner.results = [IN_SCOPE]
     ScriptedScanner.created = []
     RecordingExploitManager.seen = []
+    RecordingExploitManager.runs = []
+    RecordingAdvisor.records = []
+    RecordingAdvisor.reason = RetrievalConstants.REASON_NONE_FOUND
     monkeypatch.setattr('orchestration.pentest.REPORT_DIR', tmp_path)
     monkeypatch.setattr('orchestration.pentest.NetworkScanner', ScriptedScanner)
     monkeypatch.setattr('orchestration.pentest.ExploitManager', RecordingExploitManager)
@@ -261,11 +277,68 @@ def test_scan_writes_one_file_per_host_and_port_and_keeps_older_runs(batch):
     assert saved['title'] == 'Apache 2.4.49'
     assert saved['full_discovery_result']['host'] == '10.0.0.5'
     assert saved['full_discovery_result']['port'] == 80
-    assert saved['exploits'] == ['unix/http/example [service-only (unconfirmed)]']
+    assert saved['finding']['identity'] == {
+        'host': '10.0.0.5', 'port': 80, 'protocol': 'tcp',
+        'product': 'Apache', 'version': '2.4.49', 'service': 'http', 'script': {},
+    }
+    assert saved['finding']['candidates'] == [
+        {'path': 'unix/http/example', 'version_confirmed': False, 'relevance': 3},
+    ]
+    assert saved['finding']['status'] == 'ranked'
+    assert saved['finding']['proof_of_concept'] is None
     assert [call[0]['host'] for call in RecordingExploitManager.seen] == ['10.0.0.5', '10.0.0.6']
     assert RecordingExploitManager.seen[0][3] == ['unix/ftp/proftpd_modcopy_exec']
     assert (older / '10.0.0.9_22.json').is_file()
     assert (batch['root'] / 'Apache.json').is_file()
+
+
+def test_advisories_are_stored_once_per_host_and_reachable_from_each_service(batch):
+    record = {
+        'id': 'CVE-2021-41773', 'source': 'nvd', 'url': 'https://nvd.nist.gov/vuln/detail/CVE-2021-41773',
+        'title': 'Apache path traversal', 'summary': 'Apache HTTP Server 2.4.49.',
+        'references': [], 'score': {'score': 7.5, 'vector': 'CVSS:3.1/AV:N', 'severity': 'high'},
+        'cwe': ['CWE-22'],
+    }
+    RecordingAdvisor.records = [record]
+    # The same host exposes the same product on two ports, so both findings cite the same advisory.
+    ScriptedScanner.results = [
+        {**IN_SCOPE, 'port': 80},
+        {**IN_SCOPE, 'port': 443, 'name': 'https'},
+    ]
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 1, report_root=batch['root']).scan_and_report()
+
+    summary, directory = _only_run(batch['root'])
+    # Stored once, with both ports attached, rather than copied into each service file.
+    assert summary['advisories'] == {'10.0.0.5': [{**record, 'ports': [80, 443]}]}
+    for name in ('10.0.0.5_80.json', '10.0.0.5_443.json'):
+        saved = json.loads((directory / name).read_text())
+        assert 'evidence' not in saved
+        assert saved['finding']['advisory_ids'] == ['CVE-2021-41773']
+
+    # The viewer puts the records back for the service that cites them.
+    webapp.app.config['REPORT_FOLDER'] = str(batch['root'])
+    body = webapp.app.test_client().get(f"/run/{summary['id']}/10.0.0.5_443.json").get_data(as_text=True)
+    assert 'CVE-2021-41773' in body
+    assert 'CVSS 7.5' in body
+
+
+def test_an_advisory_is_not_attached_to_a_port_it_did_not_match(batch):
+    RecordingAdvisor.records = [{
+        'id': 'CVE-2021-41773', 'source': 'nvd', 'url': 'https://nvd.nist.gov/vuln/detail/CVE-2021-41773',
+        'title': 'Apache path traversal', 'summary': 'Apache HTTP Server 2.4.49.',
+        'references': [], 'score': {}, 'cwe': [],
+    }]
+    ScriptedScanner.results = [{**IN_SCOPE, 'port': 80}]
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 1, report_root=batch['root']).scan_and_report()
+
+    summary, _ = _only_run(batch['root'])
+    from orchestration.run_store import advisories_for
+    assert [item['id'] for item in advisories_for(batch['root'], summary['id'], '10.0.0.5', 80)] == [
+        'CVE-2021-41773']
+    assert advisories_for(batch['root'], summary['id'], '10.0.0.5', 443) == []
+    assert advisories_for(batch['root'], summary['id'], '10.0.0.6', 80) == []
 
 
 def _only_new_run(root):
@@ -474,6 +547,27 @@ def test_service_page_renders_the_stored_report(viewer):
     assert 'newer service' in body
     assert 'Back to this scan' in body
     assert 'href="/run/newer"' in body
+
+
+def test_a_report_written_before_findings_still_renders(tmp_path):
+    """Older reports carry their own evidence and a plain exploits list, with no finding block."""
+    _write_run(tmp_path, 'old', '2026-01-01T00:00:00+00:00', {
+        '10.0.0.1_80.json': {
+            'title': 'legacy service',
+            'exploits': ['unix/http/x [version-confirmed]'],
+            'discoveries': 'd', 'advise': 'a',
+            'evidence': [{'id': 'CVE-2021-41773', 'source': 'osv', 'url': 'https://osv.dev/vulnerability/x',
+                          'title': 't', 'summary': 's', 'references': []}],
+            'full_discovery_result': {'host': '10.0.0.1', 'port': 80},
+        },
+    })
+    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
+    body = webapp.app.test_client().get('/run/old/10.0.0.1_80.json').get_data(as_text=True)
+
+    assert 'legacy service' in body
+    assert 'unix/http/x [version-confirmed]' in body
+    # Its own evidence list survives, rather than being replaced by an empty lookup.
+    assert 'https://osv.dev/vulnerability/x' in body
 
 
 def test_missing_run_and_run_record_are_not_reports(viewer):

@@ -1,5 +1,7 @@
 from typing import Callable, List, Optional, Protocol
 
+from advising.finding import Finding, candidate_lines, candidate_record
+from advising.retrieval import format_evidence, lookup_advisories
 from attack.actions import (
     ACTION_FINISH,
     ACTION_RUN_EXPLOIT,
@@ -29,8 +31,8 @@ class ExploitManager(Protocol):
         """Returns ranked candidates for a service."""
 
     def exploit_target(self, target: dict, product: str, version: str,
-                       authorized_modules: Optional[List[str]] = None) -> List[str]:
-        """Runs authorized modules, or returns candidate descriptions."""
+                       authorized_modules: Optional[List[str]] = None):
+        """Runs authorized modules, or returns an outcome holding only candidates."""
 
 
 class ExecutionResult:
@@ -59,7 +61,8 @@ class ActionExecutor:
     def __init__(self, policy: ActionPolicy, state: AssessmentState,
                  scanner_factory: Callable[[str, int], Scanner],
                  exploit_manager: ExploitManager,
-                 default_top_ports: int = 300):
+                 default_top_ports: int = 300,
+                 advisory_lookup: Callable = None):
         """
         Args:
             policy (ActionPolicy): The same policy used to screen actions.
@@ -67,12 +70,14 @@ class ActionExecutor:
             scanner_factory (Callable): Builds a scanner for one host and port count.
             exploit_manager (ExploitManager): Source of candidates and module runs.
             default_top_ports (int): Port count used when the model does not specify one.
+            advisory_lookup (Callable): Replacement for the advisory lookup, used by tests.
         """
         self.policy = policy
         self.state = state
         self.scanner_factory = scanner_factory
         self.exploit_manager = exploit_manager
         self.default_top_ports = default_top_ports
+        self.advisory_lookup = advisory_lookup or lookup_advisories
         self.logger = Logger(__name__).get_logger()
 
     def execute(self, action: Action) -> ExecutionResult:
@@ -159,29 +164,39 @@ class ActionExecutor:
 
     def _suggest_exploits(self, action: Action) -> ExecutionResult:
         """
-        Lists ranked exploit candidates for an already-discovered service.
+        Lists ranked exploit candidates and the advisories retrieved for an already-discovered service.
+
+        The advisory lookup runs here rather than only in the batch report, so an interactive session
+        names the same authoritative records. A lookup that found nothing says why.
 
         Args:
             action (Action): A suggest_exploits action.
 
         Returns:
-            ExecutionResult: The candidate list, or an explanation of what is missing.
+            ExecutionResult: The candidate and advisory lines, or what is missing.
         """
         discovery = self.state.find_discovery(action.host, action.port)
         if discovery is None:
             return ExecutionResult([AttackModeConstants.SUGGEST_UNKNOWN_SERVICE.format(
                 host=action.host, port=action.port)])
 
-        candidates = self.exploit_manager.find_candidate_modules(discovery.service, discovery.version)
-        descriptions = [candidate.describe() for candidate in candidates]
-        self.state.record_candidates(action.host, action.port, descriptions)
+        candidates = self.exploit_manager.find_candidate_modules(discovery.label, discovery.version)
+        records = [candidate_record(candidate.path, candidate.version_confirmed, candidate.relevance)
+                   for candidate in candidates]
+        self.state.record_candidates(action.host, action.port, records)
 
-        if not descriptions:
-            return ExecutionResult([AttackModeConstants.SUGGEST_NONE.format(
-                host=action.host, port=action.port)])
+        lookup = self.advisory_lookup(discovery.identity())
+        self.state.record_advisories(action.host, action.port, lookup.records, lookup.reason)
 
         lines = [f"Candidates for {discovery.describe()}:"]
-        lines.extend(f"  {description}" for description in descriptions)
+        if records:
+            lines.extend(f"  {description}" for description in candidate_lines(records))
+        else:
+            lines.append("  " + AttackModeConstants.SUGGEST_NONE.format(
+                host=action.host, port=action.port))
+
+        lines.append(AttackModeConstants.SUGGEST_ADVISORIES.format(count=len(lookup.records)))
+        lines.append(format_evidence(lookup.records) if lookup.records else lookup.reason)
         return ExecutionResult(lines)
 
     def _run_exploit(self, action: Action) -> ExecutionResult:
@@ -201,7 +216,7 @@ class ActionExecutor:
             return ExecutionResult([AttackModeConstants.RUN_UNKNOWN_SERVICE.format(
                 host=action.host, port=action.port)])
 
-        service = discovery.service
+        service = discovery.label
         version = discovery.version
 
         self.logger.info(f"Running authorized module {action.module} against {action.host}:{action.port}")
@@ -210,6 +225,10 @@ class ActionExecutor:
         # Check the same gate exploit_target applies, so a refusal is explained instead of looking like a
         # failed exploit: only version-confirmed, authorized candidates are ever launched.
         candidates = self.exploit_manager.find_candidate_modules(service, version)
+        self.state.record_candidates(action.host, action.port, [
+            candidate_record(candidate.path, candidate.version_confirmed, candidate.relevance)
+            for candidate in candidates
+        ])
         confirmed = {candidate.path for candidate in candidates if candidate.version_confirmed}
         if action.module not in confirmed:
             return ExecutionResult([AttackModeConstants.MODULE_NOT_VERSION_CONFIRMED.format(
@@ -217,12 +236,13 @@ class ActionExecutor:
 
         # Pass only the single authorized module: exploit_target re-filters to version-confirmed,
         # authorized candidates, so this call can only ever launch the module the operator approved.
-        outcomes = self.exploit_manager.exploit_target(
+        outcome = self.exploit_manager.exploit_target(
             target, service, version, authorized_modules=[action.module])
 
-        self.state.record_execution(action.host, action.port, outcomes)
-        if not outcomes:
+        proof = outcome.proof_of_concept()
+        self.state.record_proof_of_concept(action.host, action.port, proof)
+        if proof is None:
             return ExecutionResult([AttackModeConstants.RUN_NO_SESSION.format(
                 module=action.module, host=action.host, port=action.port)])
-        return ExecutionResult([AttackModeConstants.RUN_RESULT.format(module=action.module, outcome=outcome)
-                                for outcome in outcomes])
+        return ExecutionResult([AttackModeConstants.RUN_RESULT.format(module=proof['module'],
+                                                                     outcome=proof['detail'])])

@@ -12,7 +12,13 @@ from advising.qa import ReportQuestionAnswerer, ReportQuestionError, exploit_lin
 from advising.retrieval import sanitize_evidence
 from config import REPORT_DIR
 from constants import RetrievalConstants
-from orchestration.run_store import list_runs, run_directory, service_filenames, service_path
+from orchestration.run_store import (
+    advisories_for,
+    list_runs,
+    run_directory,
+    service_filenames,
+    service_path,
+)
 
 app = Flask(__name__)
 
@@ -49,6 +55,27 @@ def _load_report(run_id: str, filename: str) -> dict:
         ValueError: If the file is not JSON.
     """
     return json.loads(service_path(_report_root(), run_id, filename).read_text())
+
+
+def _attach_advisories(report: dict, run_id: str) -> dict:
+    """
+    Puts this service's advisories back into the payload before it is rendered or answered.
+
+    Advisories are stored once per host in `run.json`, keyed by the ports they matched, so the
+    records a service cites are looked up here rather than duplicated in its own file. A report
+    written before that change carries an `evidence` list of its own, which is kept.
+
+    Args:
+        report (dict): The stored service payload.
+        run_id (str): The run the service belongs to.
+
+    Returns:
+        dict: The payload with an `evidence` list, sanitized to http(s) URLs.
+    """
+    identity = (report.get('finding') or {}).get('identity') or {}
+    records = advisories_for(_report_root(), run_id, identity.get('host'), identity.get('port'))
+    report['evidence'] = sanitize_evidence(records or report.get('evidence'))
+    return report
 
 
 def _render_index(run_id=None):
@@ -118,8 +145,8 @@ def serve_report(run_id, filename):
         return 'Report not found.', 404
 
     if isinstance(kwargs, dict):
-        # Drop non-HTTP URLs before they can become hrefs. Older reports have no evidence key.
-        kwargs['evidence'] = sanitize_evidence(kwargs.get('evidence'))
+        # Advisories live once per host in run.json; this service cites the ones that matched its port.
+        kwargs = _attach_advisories(kwargs, run_id)
         kwargs['run_id'] = run_id
 
     return render_template('report_template.html', **kwargs)
@@ -170,7 +197,7 @@ def ask_report_question(run_id, filename):
     # A JSON body could be a list or scalar; only a mapping can carry a 'question'.
     question = payload.get('question', '') if hasattr(payload, 'get') else ''
 
-    answerer = ReportQuestionAnswerer(report)
+    answerer = ReportQuestionAnswerer(_attach_advisories(report, run_id))
     try:
         answer = answerer.answer(question)
     except ReportQuestionError as error:
