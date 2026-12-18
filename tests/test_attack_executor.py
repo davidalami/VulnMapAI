@@ -1,6 +1,7 @@
 import pytest
 
 from attack.actions import ACTION_FINISH, ACTION_RUN_EXPLOIT, ACTION_SCAN, ACTION_SUGGEST_EXPLOITS, ACTION_SUMMARIZE, Action
+from recon.async_scanner import ScanFailed
 from attack.executor import ActionExecutor
 from attack.policy import ActionPolicy
 from attack.scope import TargetScope
@@ -105,6 +106,21 @@ def test_scan_drops_results_for_another_host():
     executor.execute(Action(kind=ACTION_SCAN, host=HOST))
 
     assert not any(key[0] == '8.8.8.8' for key in state.discoveries)
+
+
+def test_a_crashed_scanner_is_not_reported_as_no_open_ports():
+    class CrashedScanner:
+        def execute_scan(self):
+            raise ScanFailed('The scan did not finish; a scanner process exited with status 1.')
+
+    executor, state, _ = build(scanner_results=lambda host, count: CrashedScanner())
+
+    result = executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+
+    assert any('did not finish' in line for line in result.lines)
+    assert not any('No open ports' in line for line in result.lines)
+    assert state.discoveries == {}
+    assert any('did not finish' in note for note in state.notes)
 
 
 def test_empty_scan_is_reported_and_noted():

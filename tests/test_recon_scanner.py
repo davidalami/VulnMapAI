@@ -2,7 +2,7 @@ import multiprocessing
 
 import pytest
 
-from recon.async_scanner import NetworkScanner
+from recon.async_scanner import NetworkScanner, ScanFailed
 
 
 # --- port distribution ----------------------------------------------------------------------------
@@ -66,13 +66,24 @@ class _NoopProcess:
     """Keeps execute_scan from spawning real scanners, so only the queue lifecycle is exercised."""
 
     def __init__(self, *args, **kwargs):
-        pass
+        self.exitcode = 0
 
     def start(self):
         pass
 
+    def join(self, timeout=None):
+        pass
+
     def is_alive(self):
         return False
+
+
+class _FailingProcess(_NoopProcess):
+    """A worker that has already exited with a failure, without running nmap."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.exitcode = 1
 
 
 def open_descriptors():
@@ -119,3 +130,29 @@ def test_scan_yields_results_from_the_queue():
 
     assert results == [{'host': '127.0.0.1', 'port': 80}]
     scanner._close_queue()
+
+
+def test_a_failed_worker_is_not_an_empty_successful_scan():
+    scanner = NetworkScanner(['127.0.0.1'], 5)
+    scanner.results_queue = multiprocessing.Queue()
+    scanner.results_queue.put({'host': '127.0.0.1', 'port': 22})
+    worker = _NoopProcess()
+    worker.exitcode = 1
+
+    found = []
+    with pytest.raises(ScanFailed, match='status 1'):
+        for item in scanner._yield_results([worker]):
+            found.append(item)
+
+    assert found == [{'host': '127.0.0.1', 'port': 22}]
+    scanner._close_queue()
+
+
+def test_execute_scan_reports_a_worker_that_exits_nonzero(monkeypatch):
+    monkeypatch.setattr('recon.async_scanner.multiprocessing.Process', _FailingProcess)
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+
+    with pytest.raises(ScanFailed, match='status 1'):
+        list(scanner.execute_scan())
+
+    assert scanner.results_queue is None

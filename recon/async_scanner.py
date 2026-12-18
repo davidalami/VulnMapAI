@@ -9,6 +9,10 @@ import nmap
 from config import COMMON_PORTS
 
 
+class ScanFailed(RuntimeError):
+    """Raised when a scanner process exits without finishing its port range."""
+
+
 class NetworkScanner:
     """
     Сlass for performing network scans using nmap.
@@ -143,16 +147,26 @@ class NetworkScanner:
 
         Yields:
             dict: Port information dictionary from the results_queue.
+
+        Raises:
+            ScanFailed: If a worker exits with a non-zero status. Results it already queued are
+            yielded first, and the caller must not treat the scan as finished.
         """
+        failed_exit = None
         while processes:
             for result in self._drain_queue():
                 yield result
 
             for p in processes[:]:
                 if not p.is_alive():
+                    # join() publishes exitcode. Removing a dead worker without reading it used to
+                    # turn an nmap crash into an empty, successful scan.
+                    p.join()
                     processes.remove(p)
                     for result in self._drain_queue():
                         yield result
+                    if p.exitcode != 0 and failed_exit is None:
+                        failed_exit = p.exitcode
 
             if processes:
                 time.sleep(1)
@@ -160,6 +174,11 @@ class NetworkScanner:
         # Final drain: children have exited, but their last writes may still be in flight.
         for result in self._drain_queue():
             yield result
+
+        if failed_exit is not None:
+            raise ScanFailed(
+                f"The scan did not finish; a scanner process exited with status {failed_exit}."
+            )
 
     def _drain_queue(self, timeout: float = 0.2) -> List[Dict]:
         """
