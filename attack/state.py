@@ -14,12 +14,12 @@ class AssessmentState:
     confirmed run mean the same thing in both modes.
     """
 
-    def __init__(self, scope_description: str, findings: Optional[Dict[Tuple[str, int], Finding]] = None,
+    def __init__(self, scope_description: str, findings: Optional[Dict[Tuple[str, int, str], Finding]] = None,
                  notes: Optional[List[str]] = None):
         """
         Args:
             scope_description (str): The authorized scope, for display.
-            findings (dict): Findings keyed by (host, port). Mostly for tests.
+            findings (dict): Findings keyed by (host, port, protocol). Mostly for tests.
             notes (list): Short notes about what happened. Mostly for tests.
         """
         self.scope_description = scope_description
@@ -48,11 +48,12 @@ class AssessmentState:
         for result in results:
             identity = identity_from_result({**result, "host": host})
             finding = Finding.from_identity(identity)
-            self.findings[(host, finding.port)] = finding
+            self.findings[(host, finding.port, finding.protocol or "tcp")] = finding
             recorded.append(finding)
         return recorded
 
-    def record_advisories(self, host: str, port: int, records: List[dict], reason: str = "") -> None:
+    def record_advisories(self, host: str, port: int, records: List[dict], reason: str = "",
+                          protocol: str = "tcp") -> None:
         """
         Records the advisories retrieved for one finding, or why there are none.
 
@@ -61,14 +62,15 @@ class AssessmentState:
             port (int): The port.
             records (List[dict]): Advisory records as produced by the retrieval module.
             reason (str): Why no record was retrieved, when the list is empty.
+            protocol (str): The finding's protocol.
         """
-        finding = self.findings.get((host, port))
+        finding = self.findings.get((host, port, protocol or "tcp"))
         if finding is None:
             return
         finding.advisories = list(records or [])
         finding.advisory_reason = "" if finding.advisories else reason
 
-    def record_candidates(self, host: str, port: int, candidates: List[dict]) -> None:
+    def record_candidates(self, host: str, port: int, candidates: List[dict], protocol: str = "tcp") -> None:
         """
         Records ranked exploit candidates for a finding.
 
@@ -76,12 +78,14 @@ class AssessmentState:
             host (str): The host.
             port (int): The port.
             candidates (List[dict]): Candidate dicts with path, version_confirmed, and relevance.
+            protocol (str): The finding's protocol.
         """
-        finding = self.findings.get((host, port))
+        finding = self.findings.get((host, port, protocol or "tcp"))
         if finding is not None:
             finding.candidates = list(candidates)
 
-    def record_proof_of_concept(self, host: str, port: int, proof: Optional[dict]) -> None:
+    def record_proof_of_concept(self, host: str, port: int, proof: Optional[dict],
+                                protocol: str = "tcp") -> None:
         """
         Records that an authorized module returned a session.
 
@@ -89,8 +93,9 @@ class AssessmentState:
             host (str): The host.
             port (int): The port.
             proof (Optional[dict]): The module and detail, or None when no session opened.
+            protocol (str): The finding's protocol.
         """
-        finding = self.findings.get((host, port))
+        finding = self.findings.get((host, port, protocol or "tcp"))
         if finding is not None:
             finding.proof_of_concept = proof
 
@@ -103,20 +108,47 @@ class AssessmentState:
         """
         self.notes.append(note)
 
-    def find_discovery(self, host: str, port: Optional[int] = None) -> Optional[Finding]:
+    def findings_on_port(self, host: str, port: int) -> List[Finding]:
+        """
+        Returns every recorded protocol for one host and port.
+
+        Args:
+            host (str): The host.
+            port (int): The port.
+
+        Returns:
+            list: Matching findings, TCP before UDP when both exist.
+        """
+        matches = [
+            finding for (recorded_host, recorded_port, _protocol), finding in self.findings.items()
+            if recorded_host == host and recorded_port == port
+        ]
+        matches.sort(key=lambda finding: 0 if finding.protocol == "tcp" else 1)
+        return matches
+
+    def find_discovery(self, host: str, port: Optional[int] = None,
+                       protocol: Optional[str] = None) -> Optional[Finding]:
         """
         Looks up a recorded finding.
 
         Args:
             host (str): The host to look for.
             port (Optional[int]): The port; when omitted, the first recorded port on that host is used.
+            protocol (Optional[str]): `tcp` or `udp`. When omitted and only one protocol was recorded
+                on that port, that finding is returned. When both were recorded, None is returned so
+                the caller can ask which protocol was meant.
 
         Returns:
             Optional[Finding]: The matching finding, if any.
         """
         if port is not None:
-            return self.findings.get((host, port))
-        for (recorded_host, _port), finding in self.findings.items():
+            if protocol:
+                return self.findings.get((host, port, protocol))
+            matches = self.findings_on_port(host, port)
+            if len(matches) == 1:
+                return matches[0]
+            return None
+        for (recorded_host, _port, _protocol), finding in self.findings.items():
             if recorded_host == host:
                 return finding
         return None

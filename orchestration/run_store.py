@@ -48,27 +48,53 @@ def write_json_atomic(path, payload):
         raise
 
 
-def service_filename(host, port):
+def service_filename(host, port, protocol='tcp'):
     """
-    Builds the service-report filename for one host and port.
+    Builds the service-report filename for one host, port, and protocol.
 
     The host is reduced to a canonical IP first, so a hostname or a path cannot become the
-    filename. IPv6 colons are replaced so the name stays a single path segment.
+    filename. IPv6 colons are replaced so the name stays a single path segment. TCP keeps the
+    existing `<host>_<port>.json` name. UDP adds `_udp`, so the same port number on both
+    protocols stays two reports.
 
     Args:
         host (str): Discovered host, as an IP address.
-        port (int): Discovered TCP port.
+        port (int): Discovered port.
+        protocol (str): `tcp` or `udp`.
 
     Returns:
-        str: A filename such as '10.0.0.5_80.json' or 'fd00__1_443.json'.
+        str: A filename such as '10.0.0.5_80.json', '10.0.0.5_53_udp.json', or 'fd00__1_443.json'.
 
     Raises:
         ScopeError: If `host` is not an IP address.
-        ValueError: If `port` is not a TCP port number.
+        ValueError: If `port` is not a port number, or `protocol` is not tcp or udp.
     """
     address = normalize_host(str(host))
     number = _port_number(port)
-    return '{}_{}.json'.format(address.replace(':', '_'), number)
+    name = _protocol_name(protocol)
+    stem = '{}_{}'.format(address.replace(':', '_'), number)
+    if name == 'udp':
+        stem = '{}_udp'.format(stem)
+    return '{}.json'.format(stem)
+
+
+def _protocol_name(protocol):
+    """
+    Accepts tcp or udp and rejects anything else.
+
+    Args:
+        protocol: Value claimed to be a transport protocol.
+
+    Returns:
+        str: `tcp` or `udp`.
+
+    Raises:
+        ValueError: If the value is not tcp or udp.
+    """
+    name = str(protocol or 'tcp').strip().lower()
+    if name not in ('tcp', 'udp'):
+        raise ValueError('Protocol {!r} is not tcp or udp.'.format(protocol))
+    return name
 
 
 def _port_number(port):
@@ -117,19 +143,20 @@ class ScanRun:
         """
         return self.directory.name
 
-    def write_service(self, host, port, payload):
+    def write_service(self, host, port, payload, protocol='tcp'):
         """
-        Writes one finished service report, named by host and port.
+        Writes one finished service report, named by host, port, and protocol.
 
         Args:
             host (str): Discovered host. Must be an IP address.
-            port (int): Discovered TCP port.
+            port (int): Discovered port.
             payload (dict): The complete report body.
+            protocol (str): `tcp` or `udp`. TCP keeps the existing filename.
 
         Returns:
             Path: The service file that was written.
         """
-        destination = self.directory / service_filename(host, port)
+        destination = self.directory / service_filename(host, port, protocol)
         write_json_atomic(destination, payload)
         return destination
 

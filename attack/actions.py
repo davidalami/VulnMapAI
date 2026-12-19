@@ -44,6 +44,7 @@ class Action:
     host: Optional[str] = None
     port: Optional[int] = None
     module: Optional[str] = None
+    protocol: Optional[str] = None
     top_ports: Optional[int] = None
     message: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict, compare=False)
@@ -59,14 +60,24 @@ class Action:
             ports = f"{self.top_ports} most common ports" if self.top_ports else "default ports"
             return f"Scan {self.host} ({ports})"
         if self.kind == ACTION_SUGGEST_EXPLOITS:
-            return f"List ranked exploit candidates for {self.host}:{self.port}"
+            return f"List ranked exploit candidates for {self._service_label()}"
         if self.kind == ACTION_RUN_EXPLOIT:
-            return f"Run module '{self.module}' against {self.host}:{self.port}"
+            return f"Run module '{self.module}' against {self._service_label()}"
         if self.kind == ACTION_SUMMARIZE:
             return "Summarize findings so far"
         if self.kind == ACTION_FINISH:
             return "Finish the assessment"
         return self.kind
+
+    def _service_label(self) -> str:
+        """
+        Returns:
+            str: host:port, with /udp when the action named UDP.
+        """
+        label = f"{self.host}:{self.port}"
+        if self.protocol and self.protocol != "tcp":
+            label = f"{label}/{self.protocol}"
+        return label
 
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
@@ -155,12 +166,17 @@ def parse_action(payload: Dict[str, Any]) -> Action:
     module = str(module).strip() if module is not None else None
     message = payload.get("message")
     message = str(message).strip() if message is not None else None
+    protocol = payload.get("protocol")
+    protocol = str(protocol).strip().lower() if protocol is not None else None
+    if protocol not in (None, "", "tcp", "udp"):
+        protocol = None
 
     action = Action(
         kind=kind,
         host=host or None,
         port=_optional_port(payload.get("port")),
         module=module or None,
+        protocol=protocol or None,
         top_ports=_optional_port(payload.get("top_ports")),
         message=message,
         raw=dict(payload),

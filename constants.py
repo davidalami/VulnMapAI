@@ -92,6 +92,7 @@ class AttackModeConstants:
     SCAN_EMPTY = "No open ports were found on {host}."
     SCAN_FOUND = "Found {count} open port(s) on {host}."
     SUGGEST_UNKNOWN_SERVICE = "No discovery data for {host}:{port}; scan that host first."
+    SERVICE_PROTOCOL_AMBIGUOUS = ("{host}:{port} was found on both TCP and UDP; name the protocol.")
     SUGGEST_NONE = "No candidate modules matched the discovered service on {host}:{port}."
     SUGGEST_ADVISORIES = "Advisories retrieved: {count}"
     RUN_RESULT = "{module} -> {outcome}"

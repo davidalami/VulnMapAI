@@ -47,7 +47,7 @@ Pass `--no-serve` when the user does not want the page. The process then writes 
 
 Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). The run directory also holds the nmap XML from the port scan and from the version scan. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
 
-One JSON file is written per discovered service, named `<host>_<port>.json`, for example `10.0.0.5_80.json`. The file appears only after its payload is complete. A host outside `--scope` is not written.
+One JSON file is written per discovered service, named `<host>_<port>.json` for TCP, for example `10.0.0.5_80.json`, and `<host>_<port>_udp.json` for UDP. The file appears only after its payload is complete. A host outside `--scope` is not written.
 
 Each service file has these keys:
 

@@ -162,6 +162,34 @@ class ActionExecutor:
         lines.extend(f"  {discovery.describe()}" for discovery in discoveries)
         return ExecutionResult(lines)
 
+    def _recorded_service(self, action: Action, unknown_message: str):
+        """
+        Finds the recorded service an action refers to.
+
+        A port found on only one protocol can be named by host and port. When both TCP and UDP
+        were recorded, the action must name the protocol so one finding is not used for the other.
+
+        Args:
+            action (Action): A suggest or run action.
+            unknown_message (str): What to say when that service was not recorded.
+
+        Returns:
+            tuple: (finding, None) or (None, message).
+        """
+        if action.protocol:
+            discovery = self.state.find_discovery(action.host, action.port, action.protocol)
+            if discovery is None:
+                return None, unknown_message
+            return discovery, None
+
+        matches = self.state.findings_on_port(action.host, action.port)
+        if len(matches) == 1:
+            return matches[0], None
+        if len(matches) > 1:
+            return None, AttackModeConstants.SERVICE_PROTOCOL_AMBIGUOUS.format(
+                host=action.host, port=action.port)
+        return None, unknown_message
+
     def _suggest_exploits(self, action: Action) -> ExecutionResult:
         """
         Lists ranked exploit candidates and the advisories retrieved for an already-discovered service.
@@ -175,18 +203,20 @@ class ActionExecutor:
         Returns:
             ExecutionResult: The candidate and advisory lines, or what is missing.
         """
-        discovery = self.state.find_discovery(action.host, action.port)
-        if discovery is None:
-            return ExecutionResult([AttackModeConstants.SUGGEST_UNKNOWN_SERVICE.format(
-                host=action.host, port=action.port)])
+        discovery, problem = self._recorded_service(
+            action, AttackModeConstants.SUGGEST_UNKNOWN_SERVICE.format(
+                host=action.host, port=action.port))
+        if problem:
+            return ExecutionResult([problem])
 
         candidates = self.exploit_manager.find_candidate_modules(discovery.label, discovery.version)
         records = [candidate_record(candidate.path, candidate.version_confirmed, candidate.relevance)
                    for candidate in candidates]
-        self.state.record_candidates(action.host, action.port, records)
+        self.state.record_candidates(action.host, action.port, records, discovery.protocol)
 
         lookup = self.advisory_lookup(discovery.identity())
-        self.state.record_advisories(action.host, action.port, lookup.records, lookup.reason)
+        self.state.record_advisories(
+            action.host, action.port, lookup.records, lookup.reason, discovery.protocol)
 
         lines = [f"Candidates for {discovery.describe()}:"]
         if records:
@@ -209,12 +239,11 @@ class ActionExecutor:
         Returns:
             ExecutionResult: The module's outcome.
         """
-        discovery = self.state.find_discovery(action.host, action.port)
-        if discovery is None:
-            # Without a discovery there is no service or version to confirm the module against, and the
-            # exploit manager would refuse anyway; explain it rather than attempting a blind run.
-            return ExecutionResult([AttackModeConstants.RUN_UNKNOWN_SERVICE.format(
-                host=action.host, port=action.port)])
+        discovery, problem = self._recorded_service(
+            action, AttackModeConstants.RUN_UNKNOWN_SERVICE.format(
+                host=action.host, port=action.port))
+        if problem:
+            return ExecutionResult([problem])
 
         service = discovery.label
         version = discovery.version
@@ -228,7 +257,7 @@ class ActionExecutor:
         self.state.record_candidates(action.host, action.port, [
             candidate_record(candidate.path, candidate.version_confirmed, candidate.relevance)
             for candidate in candidates
-        ])
+        ], discovery.protocol)
         confirmed = {candidate.path for candidate in candidates if candidate.version_confirmed}
         if action.module not in confirmed:
             return ExecutionResult([AttackModeConstants.MODULE_NOT_VERSION_CONFIRMED.format(
@@ -240,7 +269,7 @@ class ActionExecutor:
             target, service, version, authorized_modules=[action.module])
 
         proof = outcome.proof_of_concept()
-        self.state.record_proof_of_concept(action.host, action.port, proof)
+        self.state.record_proof_of_concept(action.host, action.port, proof, discovery.protocol)
         if proof is None:
             return ExecutionResult([AttackModeConstants.RUN_NO_SESSION.format(
                 module=action.module, host=action.host, port=action.port)])
