@@ -19,7 +19,7 @@ Run both commands from a VulnMapAI checkout. `LLM_URL` and `LLM_KEY` must alread
 .venv/bin/python main.py --scope <ip-or-cidr> --top_ports 500
 ```
 
-`--scope` is required. Repeat it for more than one network. It accepts IPs and CIDRs and rejects hostnames. Do not pass positional targets.
+`--scope` is required. Repeat it for more than one network. It accepts IPs and CIDRs and rejects hostnames. Do not pass positional targets. The scan finds open ports first, then runs version detection and scripts only on those ports. `--udp` and `--ipv6` are off unless passed. An IPv6 `--scope` needs `--ipv6`.
 
 Use `python` only when `.venv/bin/python` is absent. If `nmap` is missing, use the image instead of installing it. The image entrypoint is `python /app/main.py`, so arguments append. Do not replace the entrypoint with bash.
 
@@ -29,7 +29,7 @@ docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmap
 
 The process stays up after a finished scan and serves http://localhost:1337/. Pass `--no-serve` to write the run and exit instead. Exit 0 means the scan finished. A non-zero exit means it failed.
 
-Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`), plus `advisories`: every advisory retrieved in the run, once per host, with the ports that matched. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
+Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`), plus `advisories`: every advisory retrieved in the run, once per host, with the ports that matched. The same directory holds the nmap XML from both passes, named `nmap-pass1-*.xml` and `nmap-pass2-*.xml`, and any allowlisted follow-up check as `nmap-check-*.xml`. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
 
 One JSON file is written per discovered service, named `<host>_<port>.json`, and only after its payload is complete. A host outside `--scope` is not written.
 
@@ -41,7 +41,7 @@ The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_disc
 .venv/bin/python main.py --interactive --scope <cidr-or-ip>
 ```
 
-`--scope` is required and is the only target list. It accepts IPs and CIDRs. Hostnames are rejected. The session prompts `y/N` before each network action and treats anything other than `y` or `yes` as no. Do not pass `--auto-approve` unless the user asked to skip that prompt. This mode does not write a run directory and does not start the viewer.
+`--scope` is required and is the only target list. It accepts IPs and CIDRs. Hostnames are rejected. `--udp` and `--ipv6` work here too, and an IPv6 scope needs `--ipv6`. A scan uses the same two passes as a batch scan. The session prompts `y/N` before each network action and treats anything other than `y` or `yes` as no. Do not pass `--auto-approve` unless the user asked to skip that prompt. This mode does not write a run directory and does not start the viewer.
 
 ## Safety
 

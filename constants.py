@@ -149,6 +149,56 @@ class ExploitManagerConstants:
     NO_HOST_OPTION = "The module has no host option, so it was not launched."
     NO_SESSION = "The module ran but opened no session."
 
+class ScannerConstants:
+    """Bounds and names for the two-pass nmap scan. UDP and IPv6 stay off unless the operator asks."""
+
+    HOST_TIMEOUT = "120s"
+    MAX_RETRIES = 2
+    SCRIPT_TIMEOUT = "30s"
+    TIMING = "-T3"
+    # TCP connect scan: the same probe the previous one-shot command used, without version detection.
+    TCP_SCAN = "-sT"
+    UDP_SCAN = "-sU"
+    DISCOVERY_SCRIPTS = "--script=discovery"
+    IPV6_FLAG = "-6"
+    PASS1_XML = "nmap-pass1-{protocol}-{target}-{start}-{end}.xml"
+    PASS2_XML = "nmap-pass2-{protocol}-{host}.xml"
+    FOLLOWUP_XML = "nmap-check-{host}-{port}-{check}.xml"
+    IPV6_REQUIRED = "IPv6 targets need --ipv6."
+    UNKNOWN_CHECK = "'{check}' is not an allowlisted follow-up check."
+    CHECK_HOST_OUTSIDE = "{host} is not one of the scan targets."
+    CHECK_SERVICE_MISMATCH = "Check '{check}' does not apply to service '{service}' on port {port}."
+    FOLLOWUP_FAILED = "Follow-up check {check} failed for {host}:{port}; the banner was kept."
+    # A follow-up is chosen by one of these names; the scanner builds the nmap arguments.
+    # Brute-force scripts and the vuln category are not entries.
+    FOLLOWUP_CHECKS = {
+        "http-title": frozenset({"http", "https", "http-proxy", "ssl/http", "http-alt"}),
+        "http-headers": frozenset({"http", "https", "http-proxy", "ssl/http", "http-alt"}),
+        "ssl-cert": frozenset({"https", "ssl/http", "ssl"}),
+        "ftp-anon": frozenset({"ftp"}),
+        "ftp-syst": frozenset({"ftp"}),
+        "ssh-hostkey": frozenset({"ssh"}),
+        "ssh2-enum-algos": frozenset({"ssh"}),
+        "smb-os-discovery": frozenset({"microsoft-ds", "netbios-ssn"}),
+        "smb-security-mode": frozenset({"microsoft-ds", "netbios-ssn"}),
+        "smtp-commands": frozenset({"smtp"}),
+    }
+    SERVICE_CHECKS = {
+        "http": ("http-title", "http-headers"),
+        "http-proxy": ("http-title", "http-headers"),
+        "http-alt": ("http-title", "http-headers"),
+        "https": ("http-title", "http-headers", "ssl-cert"),
+        "ssl/http": ("http-title", "http-headers", "ssl-cert"),
+        "ssl": ("ssl-cert",),
+        "ftp": ("ftp-anon", "ftp-syst"),
+        "ssh": ("ssh-hostkey", "ssh2-enum-algos"),
+        "microsoft-ds": ("smb-os-discovery", "smb-security-mode"),
+        "netbios-ssn": ("smb-os-discovery", "smb-security-mode"),
+        "smtp": ("smtp-commands",),
+    }
+    TLS_PORTS = frozenset({443, 8443})
+
+
 class PenetrationTesterConstants:
     START_SCAN = "Starting scan and report process."
     RUN_DIRECTORY = "Writing this scan to {path}"

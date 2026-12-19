@@ -1,26 +1,81 @@
+import ipaddress
 import json
 import multiprocessing
+import os
 import queue
+import tempfile
 import time
-from typing import List, Dict
-from utils.logger import Logger
+from pathlib import Path
+from typing import Dict, List, Optional
+
 import nmap
 
 from config import COMMON_PORTS
+from constants import ScannerConstants
+from utils.logger import Logger
 
 
 class ScanFailed(RuntimeError):
     """Raised when a scanner process exits without finishing its port range."""
 
 
+class FollowupRefused(ValueError):
+    """Raised when a follow-up check is not an allowlisted name for a discovered in-target service."""
+
+
+def _safe_filename(value: str) -> str:
+    """
+    Turns a host or subnet into one filename segment.
+
+    Args:
+        value (str): A host, CIDR, or other scan label.
+
+    Returns:
+        str: The label with path separators and colons replaced.
+    """
+    return ''.join(ch if ch.isalnum() or ch in '-._' else '_' for ch in str(value))
+
+
+def _write_bytes_atomic(path: Path, payload: bytes) -> None:
+    """
+    Writes bytes to `path` by renaming a finished temporary file over it.
+
+    Args:
+        path (Path): Destination file.
+        payload (bytes): The complete file contents.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, tmp_name = tempfile.mkstemp(prefix='.{}.'.format(path.name), dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 class NetworkScanner:
     """
-    Сlass for performing network scans using nmap.
+    Finds open ports, then runs version detection and scripts only on those ports.
+
+    Pass one is a port scan with a host timeout and a retry cap. Pass two adds version detection
+    and the discovery scripts, with a script timeout. Both nmap XML documents are written into the
+    scan's run directory when one is set. UDP and IPv6 stay off unless the operator enabled them.
+    A follow-up check is an allowlisted name for a service nmap already named; the scanner builds
+    the nmap arguments and never accepts a command string.
     """
 
-    def __init__(self, target_subnets: List[str], top_ports=300):
+    def __init__(self, target_subnets: List[str], top_ports=300, udp=False, ipv6=False, output_dir=None):
         self.target_subnets = target_subnets
         self.top_ports = top_ports
+        self.udp = bool(udp)
+        self.ipv6 = bool(ipv6)
+        self.output_dir = Path(output_dir) if output_dir is not None else None
         self.ports = NetworkScanner._load_common_ports(COMMON_PORTS)
         # Created per scan rather than here: a multiprocessing.Queue holds pipe and semaphore handles, so
         # one per instance would leak descriptors across a long-lived process that builds a scanner per
@@ -33,6 +88,144 @@ class NetworkScanner:
         with open(common_ports_file) as f:
             return json.load(f)
 
+    def _protocols(self) -> List[str]:
+        """
+        Returns:
+            list: `tcp`, plus `udp` when the operator enabled UDP.
+        """
+        protocols = ['tcp']
+        if self.udp:
+            protocols.append('udp')
+        return protocols
+
+    def _target_network(self, subnet_address: str):
+        """
+        Parses one scan target.
+
+        Args:
+            subnet_address (str): An IP or CIDR already accepted as scope.
+
+        Returns:
+            ipaddress._BaseNetwork: The network.
+        """
+        return ipaddress.ip_network(subnet_address, strict=False)
+
+    def _require_ipv6_flag(self, subnet_address: str) -> None:
+        """
+        Refuses an IPv6 target unless the operator passed --ipv6.
+
+        Args:
+            subnet_address (str): The target about to be scanned.
+
+        Raises:
+            ScanFailed: If the target is IPv6 and IPv6 scanning is off.
+        """
+        if self._target_network(subnet_address).version == 6 and not self.ipv6:
+            raise ScanFailed(ScannerConstants.IPV6_REQUIRED)
+
+    def _host_in_targets(self, host: str) -> bool:
+        """
+        Reports whether a discovered host sits inside one of this scanner's targets.
+
+        Args:
+            host (str): The host nmap reported.
+
+        Returns:
+            bool: True only for an IP address inside a target network.
+        """
+        try:
+            address = ipaddress.ip_address(str(host))
+        except ValueError:
+            return False
+        for subnet in self.target_subnets:
+            network = self._target_network(subnet)
+            if address.version == network.version and address in network:
+                return True
+        return False
+
+    def _scan_arguments(self, protocol: str, version_detection: bool, ipv6: bool,
+                        scripts: Optional[str] = None) -> str:
+        """
+        Builds the nmap argument string for one pass or follow-up.
+
+        The caller chooses a pass, not a command. Timeouts and the retry cap are fixed.
+
+        Args:
+            protocol (str): `tcp` or `udp`.
+            version_detection (bool): True for pass two.
+            ipv6 (bool): True when this target is IPv6 and IPv6 scanning is enabled.
+            scripts (Optional[str]): A `--script=...` argument built by the scanner, or None.
+
+        Returns:
+            str: Arguments for python-nmap. Ports are passed separately.
+        """
+        parts = []
+        if ipv6:
+            parts.append(ScannerConstants.IPV6_FLAG)
+        parts.append(ScannerConstants.UDP_SCAN if protocol == 'udp' else ScannerConstants.TCP_SCAN)
+        parts.append(ScannerConstants.TIMING)
+        parts.append('--host-timeout')
+        parts.append(ScannerConstants.HOST_TIMEOUT)
+        parts.append('--max-retries')
+        parts.append(str(ScannerConstants.MAX_RETRIES))
+        if version_detection:
+            parts.append('-sV')
+        if scripts:
+            parts.append(scripts)
+            parts.append('--script-timeout')
+            parts.append(ScannerConstants.SCRIPT_TIMEOUT)
+        return ' '.join(parts)
+
+    def _scan_nmap(self, hosts: str, ports: str, arguments: str):
+        """
+        Runs one nmap scan and returns the parsed result.
+
+        Args:
+            hosts (str): Host or subnet.
+            ports (str): Port list in nmap form.
+            arguments (str): Arguments from `_scan_arguments`.
+
+        Returns:
+            nmap.PortScanner: The finished scan.
+        """
+        port_scanner = nmap.PortScanner()
+        port_scanner.scan(hosts=hosts, ports=ports, arguments=arguments)
+        return port_scanner
+
+    def _save_xml(self, filename: str, port_scanner) -> None:
+        """
+        Writes the last nmap XML into the run directory, when one was set.
+
+        Args:
+            filename (str): A single path segment.
+            port_scanner: The scanner that just finished.
+        """
+        if self.output_dir is None:
+            return
+        payload = port_scanner.get_nmap_last_output()
+        if payload is None:
+            payload = b''
+        if isinstance(payload, str):
+            payload = payload.encode()
+        _write_bytes_atomic(self.output_dir / filename, payload)
+
+    def _port_is_open(self, protocol: str, state: str) -> bool:
+        """
+        Reports whether a port state counts as open for this protocol.
+
+        UDP often reports `open|filtered`. TCP keeps the previous rule: only `open`.
+
+        Args:
+            protocol (str): `tcp` or `udp`.
+            state (str): The state nmap reported.
+
+        Returns:
+            bool: True when the port should be kept.
+        """
+        if protocol == 'udp':
+            return state in ('open', 'open|filtered')
+        return state == 'open'
+
     def extract_port_info(self, scanned_host: str, protocol_type: str, port_number: int, scan_data: Dict) -> Dict:
         """
         Extracts information for a scanned port.
@@ -44,12 +237,12 @@ class NetworkScanner:
             scan_data (dict): Scan data returned from nmap scan.
 
         Returns:
-            dict: A dictionary containing port information.
+            dict: A dictionary containing port information, or None when the port is not open.
         """
         self.logger.info(f"Extracting port info for {scanned_host}, {protocol_type}, {port_number}")
         protocol_data = scan_data[protocol_type][port_number]
         port_info = {'host': scanned_host, 'protocol': protocol_type, 'port': port_number}
-        if protocol_data['state'] != 'open':
+        if not self._port_is_open(protocol_type, protocol_data['state']):
             return None
         for key in ['name', 'product', 'version', 'script']:
             if key in protocol_data:
@@ -57,33 +250,58 @@ class NetworkScanner:
 
         return port_info
 
-    def scan_range(self, subnet_address: str, start_port: int, end_port: int):
+    def _open_ports_from_scan(self, port_scanner, protocol: str) -> List[Dict]:
         """
-        Scans a half-open range of port indexes on a subnet.
+        Collects open ports from one finished nmap scan.
+
+        Args:
+            port_scanner: The finished scan.
+            protocol (str): The protocol this pass scanned.
+
+        Returns:
+            list: Port records for open ports of that protocol.
+        """
+        found = []
+        for scanned_host in port_scanner.all_hosts():
+            host_data = port_scanner[scanned_host]
+            if protocol not in host_data.all_protocols():
+                continue
+            for port_number in host_data[protocol].keys():
+                port_info = self.extract_port_info(scanned_host, protocol, port_number, host_data)
+                if port_info:
+                    found.append(port_info)
+        return found
+
+    def scan_range(self, subnet_address: str, start_port: int, end_port: int, protocol: str = 'tcp'):
+        """
+        Pass one: finds open ports in a half-open range of port indexes.
+
+        Version detection and scripts are left for pass two, so they do not run against closed ports.
 
         Args:
             subnet_address (str): The address of the subnet to be scanned.
             start_port (int): The first port index, inclusive.
             end_port (int): The last port index, exclusive.
+            protocol (str): `tcp` or `udp`.
         """
         if end_port <= start_port:
             return
 
         self.logger.info(f"Scanning range {start_port}-{end_port} on subnet {subnet_address}")
-        port_scanner = nmap.PortScanner()
         ports_enumeration = ",".join(self.ports[start_port:end_port])
-        port_scanner.scan(hosts=subnet_address, arguments='-sV -T3 -sT --script=discovery -p' + ports_enumeration)
+        ipv6 = self._target_network(subnet_address).version == 6
+        arguments = self._scan_arguments(protocol, version_detection=False, ipv6=ipv6)
+        port_scanner = self._scan_nmap(subnet_address, ports_enumeration, arguments)
+        filename = ScannerConstants.PASS1_XML.format(
+            protocol=protocol,
+            target=_safe_filename(subnet_address),
+            start=start_port,
+            end=end_port,
+        )
+        self._save_xml(filename, port_scanner)
 
-        for scanned_host in port_scanner.all_hosts():
-            for protocol_type in port_scanner[scanned_host].all_protocols():
-                if protocol_type != "tcp":
-                    continue
-
-                for port_number in port_scanner[scanned_host][protocol_type].keys():
-                    port_info = self.extract_port_info(scanned_host, protocol_type, port_number,
-                                                       port_scanner[scanned_host])
-                    if port_info:
-                        self.results_queue.put(port_info)
+        for port_info in self._open_ports_from_scan(port_scanner, protocol):
+            self.results_queue.put(port_info)
 
     @staticmethod
     def _port_ranges(total_ports: int, chunk_count: int) -> List[tuple]:
@@ -116,20 +334,24 @@ class NetworkScanner:
             start += size
         return ranges
 
-    def _create_processes(self, subnet_address: str, port_ranges: List[tuple]) -> List:
+    def _create_processes(self, subnet_address: str, port_ranges: List[tuple], protocol: str) -> List:
         """
-        Creates and starts one process per port range.
+        Creates and starts one pass-one process per port range.
 
         Args:
             subnet_address (str): The address of the subnet to be scanned.
             port_ranges (list): (start, end) index pairs, end exclusive.
+            protocol (str): `tcp` or `udp`.
 
         Returns:
             list: List of created and started multiprocessing.Process objects.
         """
         processes = []
         for start_port, end_port in port_ranges:
-            p = multiprocessing.Process(target=self.scan_range, args=(subnet_address, start_port, end_port))
+            p = multiprocessing.Process(
+                target=self.scan_range,
+                args=(subnet_address, start_port, end_port, protocol),
+            )
             processes.append(p)
             p.start()
         return processes
@@ -208,12 +430,225 @@ class NetworkScanner:
                 break
         return items
 
+    def _pass_one(self, subnet_address: str, protocol: str, port_ranges: List[tuple]):
+        """
+        Runs pass one for one subnet and protocol, and returns the open ports it found.
+
+        A worker failure is reported after any ports already queued, so a crash is not an empty scan.
+        Pass two still runs on those ports: the banner is useful even when another chunk failed.
+
+        Args:
+            subnet_address (str): The subnet to scan.
+            protocol (str): `tcp` or `udp`.
+            port_ranges (list): Port-index ranges for the workers.
+
+        Returns:
+            tuple: (open port records, ScanFailed or None).
+        """
+        self.results_queue = multiprocessing.Queue()
+        open_ports = []
+        failure = None
+        try:
+            processes = self._create_processes(subnet_address, port_ranges, protocol)
+            try:
+                # Collect as the generator yields. list() would drop those ports when a worker
+                # failure raises after the results were already produced.
+                for item in self._yield_results(processes):
+                    open_ports.append(item)
+            except ScanFailed as error:
+                failure = error
+        finally:
+            self._close_queue()
+        return open_ports, failure
+
+    def _ports_by_host(self, open_ports: List[Dict]) -> Dict[str, List[int]]:
+        """
+        Groups pass-one ports by host.
+
+        Args:
+            open_ports (list): Records from pass one.
+
+        Returns:
+            dict: Host to a sorted list of unique port numbers.
+        """
+        grouped = {}
+        for record in open_ports:
+            host = record.get('host')
+            port = record.get('port')
+            if host is None or port is None:
+                continue
+            grouped.setdefault(str(host), set()).add(int(port))
+        return {host: sorted(ports) for host, ports in grouped.items()}
+
+    def _pass_two_host(self, host: str, ports: List[int], protocol: str, ipv6: bool) -> List[Dict]:
+        """
+        Pass two: version detection and discovery scripts on one host's open ports.
+
+        Args:
+            host (str): The host pass one found.
+            ports (list): Open ports on that host.
+            protocol (str): `tcp` or `udp`.
+            ipv6 (bool): Whether to pass `-6`.
+
+        Returns:
+            list: Service records from the version scan. A pass-one port that pass two omitted is
+            kept as a bare open port so the discovery is not lost.
+        """
+        if not ports:
+            return []
+        port_list = ",".join(str(port) for port in ports)
+        arguments = self._scan_arguments(
+            protocol,
+            version_detection=True,
+            ipv6=ipv6,
+            scripts=ScannerConstants.DISCOVERY_SCRIPTS,
+        )
+        port_scanner = self._scan_nmap(host, port_list, arguments)
+        filename = ScannerConstants.PASS2_XML.format(protocol=protocol, host=_safe_filename(host))
+        self._save_xml(filename, port_scanner)
+
+        found = self._open_ports_from_scan(port_scanner, protocol)
+        seen = {(item['host'], item['port'], item['protocol']) for item in found}
+        for port in ports:
+            key = (host, port, protocol)
+            if key not in seen:
+                found.append({'host': host, 'protocol': protocol, 'port': port})
+        return found
+
+    def checks_for_service(self, service: str, port: int) -> List[str]:
+        """
+        Chooses allowlisted follow-up checks for a service nmap already named.
+
+        Args:
+            service (str): The nmap service name.
+            port (int): The open port, used only to add a TLS certificate check on common TLS ports.
+
+        Returns:
+            list: Check names, in a stable order. Empty when the service has no entry.
+        """
+        names = list(ScannerConstants.SERVICE_CHECKS.get(service or '', ()))
+        if port in ScannerConstants.TLS_PORTS and 'ssl-cert' not in names:
+            if 'ssl-cert' in ScannerConstants.FOLLOWUP_CHECKS:
+                names.append('ssl-cert')
+        return names
+
+    def run_followup(self, check: str, host: str, port: int, service: str, protocol: str = 'tcp') -> Dict:
+        """
+        Runs one allowlisted follow-up check against a service nmap already named.
+
+        The check name selects a fixed script. The caller cannot supply nmap arguments, a script
+        path, or a command. The host must be inside this scanner's targets, and the service name
+        must be one the check applies to.
+
+        Args:
+            check (str): An allowlisted check name.
+            host (str): The discovered host.
+            port (int): The discovered port.
+            service (str): The service name nmap reported.
+            protocol (str): `tcp` or `udp`.
+
+        Returns:
+            dict: Script output keyed by script name. Empty when nmap returned none.
+
+        Raises:
+            FollowupRefused: If the name, host, port, or service is not allowed.
+        """
+        allowed_services = ScannerConstants.FOLLOWUP_CHECKS.get(check)
+        if allowed_services is None:
+            raise FollowupRefused(ScannerConstants.UNKNOWN_CHECK.format(check=check))
+        if not self._host_in_targets(host):
+            raise FollowupRefused(ScannerConstants.CHECK_HOST_OUTSIDE.format(host=host))
+        try:
+            port_number = int(port)
+        except (TypeError, ValueError) as error:
+            raise FollowupRefused(ScannerConstants.CHECK_SERVICE_MISMATCH.format(
+                check=check, service=service, port=port)) from error
+        if not 0 < port_number <= 65535:
+            raise FollowupRefused(ScannerConstants.CHECK_SERVICE_MISMATCH.format(
+                check=check, service=service, port=port))
+
+        service_name = service or ''
+        tls_port_ok = check == 'ssl-cert' and port_number in ScannerConstants.TLS_PORTS
+        if service_name not in allowed_services and not tls_port_ok:
+            raise FollowupRefused(ScannerConstants.CHECK_SERVICE_MISMATCH.format(
+                check=check, service=service_name, port=port_number))
+
+        ipv6 = ipaddress.ip_address(str(host)).version == 6
+        if ipv6 and not self.ipv6:
+            raise FollowupRefused(ScannerConstants.IPV6_REQUIRED)
+
+        arguments = self._scan_arguments(
+            protocol,
+            version_detection=False,
+            ipv6=ipv6 and self.ipv6,
+            scripts='--script={}'.format(check),
+        )
+        port_scanner = self._scan_nmap(str(host), str(port_number), arguments)
+        filename = ScannerConstants.FOLLOWUP_XML.format(
+            host=_safe_filename(host),
+            port=port_number,
+            check=_safe_filename(check),
+        )
+        self._save_xml(filename, port_scanner)
+
+        scripts = {}
+        for scanned_host in port_scanner.all_hosts():
+            host_data = port_scanner[scanned_host]
+            if protocol not in host_data.all_protocols():
+                continue
+            port_data = host_data[protocol].get(port_number) or {}
+            reported = port_data.get('script')
+            if isinstance(reported, dict):
+                scripts.update(reported)
+        return scripts
+
+    def _apply_followups(self, result: Dict) -> Dict:
+        """
+        Runs the allowlisted checks for one pass-two service and merges their script output.
+
+        A failed check leaves the banner in place. An unnamed service gets no follow-up.
+
+        Args:
+            result (dict): One pass-two discovery.
+
+        Returns:
+            dict: The same discovery, with follow-up script output merged when checks ran.
+        """
+        service = result.get('name') or ''
+        host = result.get('host')
+        port = result.get('port')
+        protocol = result.get('protocol') or 'tcp'
+        if not service or host is None or port is None:
+            return result
+        if not self._host_in_targets(host):
+            return result
+
+        script = result.get('script')
+        merged = dict(script) if isinstance(script, dict) else {}
+        for check in self.checks_for_service(service, int(port)):
+            try:
+                merged.update(self.run_followup(check, host, port, service, protocol))
+            except (FollowupRefused, ScanFailed, OSError, nmap.PortScannerError) as error:
+                self.logger.info(ScannerConstants.FOLLOWUP_FAILED.format(
+                    check=check, host=host, port=port))
+                self.logger.info(str(error))
+        if merged:
+            result = dict(result)
+            result['script'] = merged
+        return result
+
     def execute_scan(self) -> Dict:
         """
         Executes the scanning, evenly distributing the ports to be scanned among CPU cores.
 
+        Each subnet is scanned in two passes per enabled protocol. Results are yielded after pass
+        two and any allowlisted follow-up, because ranking needs the service banner.
+
         Yields:
             dict: Port information dictionary from the results_queue.
+
+        Raises:
+            ScanFailed: If a pass-one worker failed, or an IPv6 target was scanned without --ipv6.
         """
         cpu_count = multiprocessing.cpu_count()
         port_ranges = self._port_ranges(self.top_ports, cpu_count)
@@ -222,14 +657,24 @@ class NetworkScanner:
                          f"for {self.top_ports} most common ports")
 
         for subnet_address in self.target_subnets:
-            # A fresh queue per subnet, closed and joined afterwards so its descriptors and feeder thread
-            # are released; otherwise every scan in a long session would leak them.
-            self.results_queue = multiprocessing.Queue()
-            try:
-                processes = self._create_processes(subnet_address, port_ranges)
-                yield from self._yield_results(processes)
-            finally:
-                self._close_queue()
+            self._require_ipv6_flag(subnet_address)
+            ipv6 = self._target_network(subnet_address).version == 6
+            failure = None
+            for protocol in self._protocols():
+                open_ports, pass_failure = self._pass_one(subnet_address, protocol, port_ranges)
+                if pass_failure is not None and failure is None:
+                    failure = pass_failure
+                for host, ports in self._ports_by_host(open_ports).items():
+                    try:
+                        discovered = self._pass_two_host(host, ports, protocol, ipv6)
+                    except Exception as error:
+                        raise ScanFailed(
+                            'The scan did not finish; version detection failed for {}.'.format(host)
+                        ) from error
+                    for result in discovered:
+                        yield self._apply_followups(result)
+            if failure is not None:
+                raise failure
 
     def _close_queue(self) -> None:
         """

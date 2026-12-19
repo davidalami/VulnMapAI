@@ -476,12 +476,39 @@ def test_ipv6_discovery_is_named_by_host_and_port(batch):
         'version': '1.18',
     }]
 
-    code = main.run(['--scope', 'fd00::/64', '--top_ports', '1', '--no-serve'])
+    code = main.run(['--scope', 'fd00::/64', '--top_ports', '1', '--no-serve', '--ipv6'])
 
     assert code == 0
     _, directory = _only_run(batch['root'])
     assert (directory / 'fd00__1_443.json').is_file()
     assert ScriptedScanner.created[-1].targets == ['fd00::/64']
+    assert ScriptedScanner.created[-1].ipv6 is True
+
+
+def test_ipv6_scope_is_refused_without_the_flag(batch, capsys):
+    code = main.run(['--scope', 'fd00::/64', '--top_ports', '1', '--no-serve'])
+
+    assert code == 2
+    assert '--ipv6' in capsys.readouterr().out
+    assert list_runs(batch['root']) == []
+
+
+def test_batch_scan_saves_nmap_output_in_the_run_directory(batch):
+    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve'])
+
+    assert code == 0
+    _, directory = _only_run(batch['root'])
+    scanner = ScriptedScanner.created[-1]
+    assert scanner.output_dir == directory
+    assert scanner.udp is False
+    assert scanner.ipv6 is False
+
+
+def test_udp_flag_is_passed_to_the_scanner(batch):
+    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve', '--udp'])
+
+    assert code == 0
+    assert ScriptedScanner.created[-1].udp is True
 
 
 # --- viewer ---

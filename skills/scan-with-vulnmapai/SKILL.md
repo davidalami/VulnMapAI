@@ -27,7 +27,7 @@ Prefer the local interpreter when `nmap` is on `PATH`:
 .venv/bin/python main.py --scope <ip-or-cidr> --top_ports 500
 ```
 
-`--scope` is required. Repeat it for more than one network. It accepts IPs and CIDRs and rejects hostnames. Do not pass positional targets.
+`--scope` is required. Repeat it for more than one network. It accepts IPs and CIDRs and rejects hostnames. Do not pass positional targets. Pass `--udp` or `--ipv6` only when the user asked for that scan. An IPv6 scope needs `--ipv6`.
 
 Use `python` only when `.venv/bin/python` does not exist.
 
@@ -45,7 +45,7 @@ Pass `--no-serve` when the user does not want the page. The process then writes 
 
 ## Read the report
 
-Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
+Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). The run directory also holds the nmap XML from the port scan and from the version scan. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
 
 One JSON file is written per discovered service, named `<host>_<port>.json`, for example `10.0.0.5_80.json`. The file appears only after its payload is complete. A host outside `--scope` is not written.
 
