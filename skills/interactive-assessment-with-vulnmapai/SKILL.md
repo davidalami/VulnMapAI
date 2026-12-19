@@ -21,7 +21,7 @@ Work from a VulnMapAI checkout. `.env` must already define `LLM_URL` and `LLM_KE
 .venv/bin/python main.py --interactive --scope 10.10.10.0/24
 ```
 
-Use `python` only when `.venv/bin/python` does not exist. Repeat `--scope` for more than one network. Do not pass positional targets. Do not pass `--auto-approve` unless the user asked to skip the per-step confirmation. That flag removes the prompt only. The scope and any module allowlist are still enforced.
+Use `python` only when `.venv/bin/python` does not exist. Repeat `--scope` for more than one network. Do not pass positional targets. Pass `--udp` or `--ipv6` only when the user asked for that scan. An IPv6 scope needs `--ipv6`. A scan uses the same two passes as a batch scan. Do not pass `--auto-approve` unless the user asked to skip the per-step confirmation. That flag removes the prompt only. The scope and any module allowlist are still enforced.
 
 Omit `--authorize-module` unless the user names a module path that appears in a report or that this session has printed. Do not invent a path. Naming the path is not enough on its own: the tool runs it only when the discovered version confirms the module.
 

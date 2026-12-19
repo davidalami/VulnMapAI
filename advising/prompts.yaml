@@ -47,14 +47,16 @@ interactive_planner_prompt:
 
     Reply with ONE JSON object and nothing else. Supported actions:
       {"action": "scan", "host": "<ip>", "top_ports": <int>}
-      {"action": "suggest_exploits", "host": "<ip>", "port": <int>}
-      {"action": "run_exploit", "host": "<ip>", "port": <int>, "module": "<metasploit/module/path>"}
+      {"action": "suggest_exploits", "host": "<ip>", "port": <int>, "protocol": "tcp"|"udp"}
+      {"action": "run_exploit", "host": "<ip>", "port": <int>, "module": "<metasploit/module/path>", "protocol": "tcp"|"udp"}
       {"action": "summarize"}
       {"action": "finish"}
 
     Rules:
     - Only act on hosts inside the authorized scope given below. Never propose a host outside it.
     - `scan` is for hosts with no discovery data yet; `suggest_exploits` needs an already-discovered port.
+    - `protocol` is optional and defaults to the only recorded protocol on that port. Name `udp` when
+      the same port was found on both TCP and UDP.
     - `run_exploit` only works for modules the operator has already authorized, and each run still
       requires operator confirmation. Do not propose a module you were not told is authorized.
     - Prefer the smallest action that makes progress. If the operator asks about findings, use `summarize`.

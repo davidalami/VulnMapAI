@@ -88,7 +88,9 @@ Only version-confirmed, allowlisted modules are executed.
 #### Accessing the report
 Once the scanning process completes, the web application powered by Flask becomes accessible.
 You can view the generated report by opening your web browser and navigating to http://localhost:1337/.
-The page lists every scan kept under `report/` and opens the latest. Each scan is its own directory: `run.json` records the targets, the start and finish times, and a status of `running`, `completed`, or `failed`. Each service is a `<host>_<port>.json` file, written only after its contents are complete. Older scans stay on disk. Pass `--no-serve` to write the run and exit instead of leaving the viewer up. The process exits 0 when the scan finished and non-zero when it failed.
+The page lists every scan kept under `report/` and opens the latest. Each scan is its own directory: `run.json` records the targets, the start and finish times, and a status of `running`, `completed`, or `failed`. Each TCP service is a `<host>_<port>.json` file, and each UDP service is a `<host>_<port>_udp.json` file, written only after its contents are complete. The same directory keeps the nmap XML from both scan passes. Older scans stay on disk. Pass `--no-serve` to write the run and exit instead of leaving the viewer up. The process exits 0 when the scan finished and non-zero when it failed.
+
+A scan finds open ports first, with a host timeout and a retry cap, then runs version detection and scripts only on those ports, with a script timeout. `--udp` and `--ipv6` are off by default and use the same bounds. An IPv6 `--scope` is refused unless `--ipv6` is set. After the banner, a follow-up check runs only when its name is on the fixed allowlist and nmap already named a matching service on that host and port. The model does not supply the nmap command.
 
 #### Asking questions about a report
 Each report page has an **Ask about this report** form. Type a question and the answer appears inline,

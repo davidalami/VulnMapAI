@@ -100,8 +100,8 @@ def test_scan_records_discoveries_and_reports_them():
 
     result = executor.execute(Action(kind=ACTION_SCAN, host=HOST))
 
-    assert state.findings[(HOST, 21)].label == 'ProFTPD'
-    assert state.findings[(HOST, 80)].version == '2.4.49'
+    assert state.findings[(HOST, 21, 'tcp')].label == 'ProFTPD'
+    assert state.findings[(HOST, 80, 'tcp')].version == '2.4.49'
     assert any('Found 2 open port(s)' in line for line in result.lines)
 
 
@@ -148,6 +148,21 @@ def test_empty_scan_is_reported_and_noted():
     assert any('no open ports' in note.lower() for note in state.notes)
 
 
+def test_tcp_and_udp_on_the_same_port_are_both_kept():
+    executor, state, _ = build(scanner_results=[
+        {'host': HOST, 'port': 53, 'protocol': 'tcp', 'name': 'domain', 'product': 'dnsmasq', 'version': '2.80'},
+        {'host': HOST, 'port': 53, 'protocol': 'udp', 'name': 'domain', 'product': 'dnsmasq', 'version': '2.80'},
+    ])
+
+    executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+
+    assert set(state.findings) == {(HOST, 53, 'tcp'), (HOST, 53, 'udp')}
+    ambiguous = executor.execute(Action(kind=ACTION_SUGGEST_EXPLOITS, host=HOST, port=53))
+    assert any('both TCP and UDP' in line for line in ambiguous.lines)
+    named = executor.execute(Action(kind=ACTION_SUGGEST_EXPLOITS, host=HOST, port=53, protocol='udp'))
+    assert any('53/udp' in line for line in named.lines)
+
+
 def test_rescan_replaces_rather_than_accumulates():
     scans = [
         [{'host': HOST, 'port': 21, 'name': 'ftp', 'product': 'ProFTPD', 'version': '1.3.3c'}],
@@ -156,11 +171,11 @@ def test_rescan_replaces_rather_than_accumulates():
     executor, state, _ = build(scanner_results=lambda host, count: FakeScanner(host, count, scans.pop(0)))
 
     executor.execute(Action(kind=ACTION_SCAN, host=HOST))
-    assert set(state.findings) == {(HOST, 21)}
+    assert set(state.findings) == {(HOST, 21, 'tcp')}
 
     executor.execute(Action(kind=ACTION_SCAN, host=HOST))
     # The stale port 21 must be gone, not merged with the new scan.
-    assert set(state.findings) == {(HOST, 22)}
+    assert set(state.findings) == {(HOST, 22, 'tcp')}
 
 
 # --- suggestions ----------------------------------------------------------------------------------
@@ -182,11 +197,11 @@ def test_suggest_lists_candidates_for_the_discovered_service():
 
     assert manager.find_calls == [('ProFTPD', '1.3.3c')]
     assert any(MODULE in line for line in result.lines)
-    assert state.findings[(HOST, 21)].candidates == [
+    assert state.findings[(HOST, 21, 'tcp')].candidates == [
         {'path': MODULE, 'version_confirmed': True, 'relevance': 7},
         {'path': 'unix/ftp/other', 'version_confirmed': False, 'relevance': 1},
     ]
-    assert state.findings[(HOST, 21)].status == 'version-confirmed'
+    assert state.findings[(HOST, 21, 'tcp')].status == 'version-confirmed'
 
 
 def test_suggest_loads_advisories_and_keeps_the_nmap_script_output():
@@ -207,7 +222,7 @@ def test_suggest_loads_advisories_and_keeps_the_nmap_script_output():
 
     # The advisory lookup sees the script output, so it can read a CVE id from it.
     assert lookup.calls[0]['script'] == {'http-title': 'It works'}
-    assert state.findings[(HOST, 80)].advisory_ids == ['CVE-2021-41773']
+    assert state.findings[(HOST, 80, 'tcp')].advisory_ids == ['CVE-2021-41773']
     assert any('CVE-2021-41773' in line for line in result.lines)
     assert any('CVSS 7.5' in line for line in result.lines)
 
@@ -219,7 +234,7 @@ def test_suggest_records_why_a_service_has_no_advisory():
 
     result = executor.execute(Action(kind=ACTION_SUGGEST_EXPLOITS, host=HOST, port=21))
 
-    assert state.findings[(HOST, 21)].advisory_reason == RetrievalConstants.REASON_GENERIC_SERVICE
+    assert state.findings[(HOST, 21, 'tcp')].advisory_reason == RetrievalConstants.REASON_GENERIC_SERVICE
     assert any(RetrievalConstants.REASON_GENERIC_SERVICE in line for line in result.lines)
 
 
@@ -246,7 +261,7 @@ def test_authorized_run_keeps_the_ranking_and_records_a_confirmed_run():
     assert manager.calls[0]['authorized_modules'] == [MODULE]
     assert manager.calls[0]['target'] == {'host': HOST, 'port': 21}
     assert any('session opened' in line for line in result.lines)
-    finding = state.findings[(HOST, 21)]
+    finding = state.findings[(HOST, 21, 'tcp')]
     assert finding.proof_of_concept == {'module': MODULE, 'detail': 'session opened'}
     assert finding.status == 'executed'
     # The ranking survives the authorized run.
@@ -273,7 +288,7 @@ def test_run_with_no_session_is_reported_and_is_not_a_proof_of_concept():
     result = executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
 
     assert any('no session' in line.lower() for line in result.lines)
-    finding = state.findings[(HOST, 21)]
+    finding = state.findings[(HOST, 21, 'tcp')]
     assert finding.proof_of_concept is None
     assert finding.status == 'version-confirmed'
 

@@ -2,7 +2,7 @@ import multiprocessing
 
 import pytest
 
-from recon.async_scanner import NetworkScanner, ScanFailed
+from recon.async_scanner import FollowupRefused, NetworkScanner, ScanFailed
 
 
 # --- port distribution ----------------------------------------------------------------------------
@@ -156,3 +156,327 @@ def test_execute_scan_reports_a_worker_that_exits_nonzero(monkeypatch):
         list(scanner.execute_scan())
 
     assert scanner.results_queue is None
+
+
+# --- two-pass arguments ---------------------------------------------------------------------------
+# Pass one must not version-scan or script closed ports. Pass two runs those only on ports pass one
+# already found open. Timeouts and the retry cap are fixed on both passes.
+
+class _Host(dict):
+    def all_protocols(self):
+        return list(self.keys())
+
+
+class _FakeScan:
+    """Stands in for one nmap run and records the arguments it was given."""
+
+    def __init__(self, hosts):
+        self._hosts = hosts
+        self.calls = []
+
+    def scan(self, hosts, ports, arguments):
+        self.calls.append((hosts, ports, arguments))
+
+    def all_hosts(self):
+        return list(self._hosts)
+
+    def __getitem__(self, host):
+        return self._hosts[host]
+
+    def get_nmap_last_output(self):
+        return b'<nmaprun></nmaprun>'
+
+
+def _tcp_host(ports):
+    return _Host({'tcp': ports})
+
+
+def test_pass_one_arguments_skip_version_detection_and_scripts():
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    arguments = scanner._scan_arguments('tcp', version_detection=False, ipv6=False)
+
+    assert '-sV' not in arguments
+    assert '--script' not in arguments
+    assert '-sT' in arguments
+    assert '--host-timeout' in arguments
+    assert '--max-retries' in arguments
+    assert '-sU' not in arguments
+    assert '-6' not in arguments
+
+
+def test_pass_two_arguments_add_version_detection_and_a_script_timeout():
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    arguments = scanner._scan_arguments(
+        'tcp', version_detection=True, ipv6=False, scripts='--script=discovery')
+
+    assert '-sV' in arguments
+    assert '--script=discovery' in arguments
+    assert '--script-timeout' in arguments
+    assert '--host-timeout' in arguments
+    assert '--max-retries' in arguments
+
+
+def test_udp_and_ipv6_arguments_stay_off_until_requested():
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    assert scanner.udp is False
+    assert scanner.ipv6 is False
+    assert scanner._protocols() == ['tcp']
+
+    scanner.udp = True
+    assert scanner._protocols() == ['tcp', 'udp']
+    udp = scanner._scan_arguments('udp', version_detection=False, ipv6=False)
+    assert '-sU' in udp
+    assert '-sT' not in udp
+
+    ipv6 = scanner._scan_arguments('tcp', version_detection=False, ipv6=True)
+    assert '-6' in ipv6
+
+
+def test_ipv6_target_is_refused_until_the_flag_is_set():
+    scanner = NetworkScanner(['fd00::1'], 1)
+    with pytest.raises(ScanFailed, match='--ipv6'):
+        list(scanner.execute_scan())
+
+
+def test_pass_one_records_only_open_ports_and_writes_xml(tmp_path, monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 2, output_dir=tmp_path)
+    scanner.results_queue = multiprocessing.Queue()
+    scan = _FakeScan({
+        '10.0.0.5': _tcp_host({
+            80: {'state': 'open', 'name': 'http'},
+            81: {'state': 'closed'},
+        }),
+    })
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    scanner.scan_range('10.0.0.5', 0, 2)
+
+    found = scanner._drain_queue()
+    scanner._close_queue()
+    assert found == [{'host': '10.0.0.5', 'protocol': 'tcp', 'port': 80, 'name': 'http'}]
+    assert '-sV' not in scan.calls[0][2]
+    written = list(tmp_path.glob('nmap-pass1-tcp-*.xml'))
+    assert len(written) == 1
+    assert written[0].read_bytes() == b'<nmaprun></nmaprun>'
+
+
+def test_pass_two_scans_only_the_open_ports(tmp_path, monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 5, output_dir=tmp_path)
+    scan = _FakeScan({
+        '10.0.0.5': _tcp_host({
+            22: {'state': 'open', 'name': 'ssh', 'product': 'OpenSSH', 'version': '8.9'},
+            80: {'state': 'open', 'name': 'http', 'product': 'nginx', 'version': '1.18'},
+        }),
+    })
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    found = scanner._pass_two_host('10.0.0.5', [22, 80], 'tcp', ipv6=False)
+
+    assert scan.calls == [('10.0.0.5', '22,80', scan.calls[0][2])]
+    assert '-sV' in scan.calls[0][2]
+    assert '--script=discovery' in scan.calls[0][2]
+    assert {item['port'] for item in found} == {22, 80}
+    assert (tmp_path / 'nmap-pass2-tcp-10.0.0.5.xml').is_file()
+
+
+def test_pass_two_keeps_a_port_the_version_scan_omitted(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    scan = _FakeScan({'10.0.0.5': _tcp_host({})})
+
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    found = scanner._pass_two_host('10.0.0.5', [443], 'tcp', ipv6=False)
+
+    assert found == [{'host': '10.0.0.5', 'protocol': 'tcp', 'port': 443}]
+
+
+def test_xml_is_not_written_without_a_run_directory(tmp_path, monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 2)
+    scanner.results_queue = multiprocessing.Queue()
+    scan = _FakeScan({'10.0.0.5': _tcp_host({80: {'state': 'open', 'name': 'http'}})})
+
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    scanner.scan_range('10.0.0.5', 0, 1)
+    scanner._close_queue()
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_udp_open_filtered_counts_as_open():
+    scanner = NetworkScanner(['10.0.0.5'], 1, udp=True)
+    host = _Host({'udp': {53: {'state': 'open|filtered', 'name': 'domain'}}})
+
+    found = scanner.extract_port_info('10.0.0.5', 'udp', 53, host)
+
+    assert found['port'] == 53
+    assert found['protocol'] == 'udp'
+
+
+# --- follow-up allowlist --------------------------------------------------------------------------
+# A follow-up is a name from a fixed list, for a service nmap already named, on a host this scanner
+# was given. A command string is not a check name.
+
+def test_followup_rejects_a_command_string_and_an_unknown_name():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+
+    with pytest.raises(FollowupRefused, match='allowlisted'):
+        scanner.run_followup('nmap -sV --script=vuln', '10.0.0.5', 80, 'http')
+    with pytest.raises(FollowupRefused, match='allowlisted'):
+        scanner.run_followup('vuln', '10.0.0.5', 80, 'http')
+
+
+def test_followup_rejects_a_host_outside_the_scan_targets():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+
+    with pytest.raises(FollowupRefused, match='not one of the scan targets'):
+        scanner.run_followup('http-title', '10.0.0.9', 80, 'http')
+
+
+def test_followup_rejects_a_service_the_check_does_not_cover():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+
+    with pytest.raises(FollowupRefused, match='does not apply'):
+        scanner.run_followup('ftp-anon', '10.0.0.5', 80, 'http')
+
+
+def test_followup_runs_an_allowlisted_script_and_returns_its_output(tmp_path, monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1, output_dir=tmp_path)
+    scan = _FakeScan({
+        '10.0.0.5': _tcp_host({
+            80: {'state': 'open', 'name': 'http', 'script': {'http-title': 'Example'}},
+        }),
+    })
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    output = scanner.run_followup('http-title', '10.0.0.5', 80, 'http')
+
+    assert output == {'http-title': 'Example'}
+    assert scan.calls[0][0] == '10.0.0.5'
+    assert scan.calls[0][1] == '80'
+    assert '--script=http-title' in scan.calls[0][2]
+    assert '-sV' not in scan.calls[0][2]
+    assert (tmp_path / 'nmap-check-10.0.0.5-80-http-title.xml').is_file()
+
+
+def test_named_http_service_selects_title_and_headers():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    assert scanner.checks_for_service('http', 80) == ['http-title', 'http-headers']
+    assert scanner.checks_for_service('https', 443) == ['http-title', 'http-headers', 'ssl-cert']
+    assert scanner.checks_for_service('unknown', 1234) == []
+    assert 'ssl-cert' in scanner.checks_for_service('http', 443)
+
+
+def test_followup_output_is_merged_before_the_service_is_yielded(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    monkeypatch.setattr(
+        scanner, 'run_followup',
+        lambda check, host, port, service, protocol='tcp': {check: 'seen'},
+    )
+
+    merged = scanner._apply_followups({
+        'host': '10.0.0.5', 'port': 22, 'protocol': 'tcp', 'name': 'ssh',
+        'script': {'banner': 'SSH-2.0'},
+    })
+
+    assert merged['script']['banner'] == 'SSH-2.0'
+    assert merged['script']['ssh-hostkey'] == 'seen'
+    assert merged['script']['ssh2-enum-algos'] == 'seen'
+
+
+class _InlineProcess:
+    """Runs the pass-one worker in this process so a fake nmap scan can stand in for the binary."""
+
+    def __init__(self, target, args):
+        self._target = target
+        self._args = args
+        self.exitcode = None
+
+    def start(self):
+        try:
+            self._target(*self._args)
+            self.exitcode = 0
+        except Exception:
+            self.exitcode = 1
+
+    def join(self, timeout=None):
+        pass
+
+    def is_alive(self):
+        return False
+
+
+def test_execute_scan_versions_only_open_ports_and_then_runs_allowlisted_checks(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    calls = []
+
+    def fake_scan(hosts, ports, arguments):
+        calls.append((hosts, ports, arguments))
+        if '--script=discovery' in arguments:
+            return _FakeScan({
+                '10.0.0.5': _tcp_host({
+                    80: {'state': 'open', 'name': 'http', 'product': 'nginx', 'version': '1.18'},
+                }),
+            })
+        if '--script=' in arguments:
+            script = arguments.split('--script=', 1)[1].split()[0]
+            return _FakeScan({
+                '10.0.0.5': _tcp_host({
+                    80: {'state': 'open', 'script': {script: 'seen'}},
+                }),
+            })
+        return _FakeScan({
+            '10.0.0.5': _tcp_host({
+                80: {'state': 'open'},
+                81: {'state': 'closed'},
+            }),
+        })
+
+    monkeypatch.setattr('recon.async_scanner.multiprocessing.Process', _InlineProcess)
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    found = list(scanner.execute_scan())
+
+    assert len(found) == 1
+    assert found[0]['name'] == 'http'
+    assert found[0]['script']['http-title'] == 'seen'
+    assert found[0]['script']['http-headers'] == 'seen'
+    pass_one = [call for call in calls if '-sV' not in call[2] and '--script=' not in call[2]]
+    pass_two = [call for call in calls if '--script=discovery' in call[2]]
+    followups = [call for call in calls if '--script=http-' in call[2]]
+    assert pass_one and '-sV' not in pass_one[0][2]
+    assert pass_two and pass_two[0][1] == '80'
+    assert {call[2].split('--script=', 1)[1].split()[0] for call in followups} == {
+        'http-title', 'http-headers',
+    }
+    assert scanner.results_queue is None
+
+
+def test_unnamed_service_gets_no_followup(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    calls = []
+    monkeypatch.setattr(scanner, 'run_followup', lambda *args, **kwargs: calls.append(args) or {})
+
+    result = {'host': '10.0.0.5', 'port': 9999, 'protocol': 'tcp'}
+    assert scanner._apply_followups(result) == result
+    assert calls == []

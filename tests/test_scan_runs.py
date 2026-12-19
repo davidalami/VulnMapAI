@@ -168,6 +168,7 @@ def _only_run(root):
 def test_service_filename_uses_host_and_port():
     assert service_filename('10.0.0.5', 80) == '10.0.0.5_80.json'
     assert service_filename('FD00::1', 443) == 'fd00__1_443.json'
+    assert service_filename('10.0.0.5', 53, 'udp') == '10.0.0.5_53_udp.json'
 
 
 def test_service_filename_rejects_a_hostname_and_a_bad_port():
@@ -177,6 +178,8 @@ def test_service_filename_rejects_a_hostname_and_a_bad_port():
         service_filename('10.0.0.5', 0)
     with pytest.raises(ValueError):
         service_filename('10.0.0.5', True)
+    with pytest.raises(ValueError):
+        service_filename('10.0.0.5', 53, 'sctp')
 
 
 def test_atomic_write_leaves_nothing_when_serialization_fails(tmp_path, monkeypatch):
@@ -476,12 +479,59 @@ def test_ipv6_discovery_is_named_by_host_and_port(batch):
         'version': '1.18',
     }]
 
-    code = main.run(['--scope', 'fd00::/64', '--top_ports', '1', '--no-serve'])
+    code = main.run(['--scope', 'fd00::/64', '--top_ports', '1', '--no-serve', '--ipv6'])
 
     assert code == 0
     _, directory = _only_run(batch['root'])
     assert (directory / 'fd00__1_443.json').is_file()
     assert ScriptedScanner.created[-1].targets == ['fd00::/64']
+    assert ScriptedScanner.created[-1].ipv6 is True
+
+
+def test_ipv6_scope_is_refused_without_the_flag(batch, capsys):
+    code = main.run(['--scope', 'fd00::/64', '--top_ports', '1', '--no-serve'])
+
+    assert code == 2
+    assert '--ipv6' in capsys.readouterr().out
+    assert list_runs(batch['root']) == []
+
+
+def test_batch_scan_saves_nmap_output_in_the_run_directory(batch):
+    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve'])
+
+    assert code == 0
+    _, directory = _only_run(batch['root'])
+    scanner = ScriptedScanner.created[-1]
+    assert scanner.output_dir == directory
+    assert scanner.udp is False
+    assert scanner.ipv6 is False
+
+
+def test_tcp_and_udp_on_the_same_port_keep_separate_reports(batch):
+    ScriptedScanner.results = [
+        {'host': '10.0.0.5', 'port': 53, 'protocol': 'tcp', 'name': 'domain',
+         'product': 'dnsmasq', 'version': '2.80'},
+        {'host': '10.0.0.5', 'port': 53, 'protocol': 'udp', 'name': 'domain',
+         'product': 'dnsmasq', 'version': '2.80'},
+    ]
+
+    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve', '--udp'])
+
+    assert code == 0
+    _, directory = _only_run(batch['root'])
+    assert (directory / '10.0.0.5_53.json').is_file()
+    assert (directory / '10.0.0.5_53_udp.json').is_file()
+    tcp = json.loads((directory / '10.0.0.5_53.json').read_text())
+    udp = json.loads((directory / '10.0.0.5_53_udp.json').read_text())
+    assert tcp['finding']['identity']['protocol'] == 'tcp'
+    assert udp['finding']['identity']['protocol'] == 'udp'
+
+
+def test_udp_flag_is_passed_to_the_scanner(batch):
+    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve', '--udp'])
+
+    assert code == 0
+    assert ScriptedScanner.created[-1].udp is True
 
 
 # --- viewer ---

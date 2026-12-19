@@ -231,7 +231,10 @@ class Finding:
             str: 'host:port service version' on one line.
         """
         version = f" {self.version}" if self.version else ""
-        return f"{self.host}:{self.port} {self.label}{version}"
+        where = f"{self.host}:{self.port}"
+        if self.protocol and self.protocol != "tcp":
+            where = f"{where}/{self.protocol}"
+        return f"{where} {self.label}{version}"
 
 
 class HostAdvisories:

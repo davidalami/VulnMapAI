@@ -6,14 +6,32 @@ from attack.policy import ActionPolicy
 from attack.scope import ScopeError, TargetScope
 from attack.session import InteractiveSession
 from attack.state import AssessmentState
-from constants import AttackModeConstants
+from constants import AttackModeConstants, ScannerConstants
 from exploit.metasploit import ExploitManager
 from orchestration.pentest import PenetrationTester
 from recon.async_scanner import NetworkScanner
 from webapp.app import app
 
 
-def run_batch(scope_entries, top_ports, authorized_modules, serve):
+def _ipv6_scope_error(scope, ipv6):
+    """
+    Refuses an IPv6 scope unless the operator enabled IPv6 scanning.
+
+    Args:
+        scope (TargetScope): The parsed scope.
+        ipv6 (bool): Whether --ipv6 was set.
+
+    Returns:
+        str: An error message, or None when the scope may be scanned.
+    """
+    if ipv6:
+        return None
+    if any(network.version == 6 for network in scope.networks):
+        return ScannerConstants.IPV6_REQUIRED
+    return None
+
+
+def run_batch(scope_entries, top_ports, authorized_modules, serve, udp=False, ipv6=False):
     """
     Runs one batch scan and, by default, leaves the report viewer up.
 
@@ -36,7 +54,12 @@ def run_batch(scope_entries, top_ports, authorized_modules, serve):
     if scope.is_unbounded():
         print(AttackModeConstants.UNBOUNDED_SCOPE.format(scope=scope.describe()))
 
-    pentester = PenetrationTester(scope, top_ports, authorized_modules)
+    ipv6_error = _ipv6_scope_error(scope, ipv6)
+    if ipv6_error:
+        print('Error: {}'.format(ipv6_error))
+        return 2
+
+    pentester = PenetrationTester(scope, top_ports, authorized_modules, udp=udp, ipv6=ipv6)
     try:
         pentester.scan_and_report()
     except KeyboardInterrupt:
@@ -51,7 +74,8 @@ def run_batch(scope_entries, top_ports, authorized_modules, serve):
     return 0
 
 
-def build_interactive_session(scope_entries, top_ports, authorized_modules, auto_approve=False):
+def build_interactive_session(scope_entries, top_ports, authorized_modules, auto_approve=False,
+                             udp=False, ipv6=False):
     """
     Assembles the interactive attack mode from operator-supplied scope and authorizations.
 
@@ -74,7 +98,7 @@ def build_interactive_session(scope_entries, top_ports, authorized_modules, auto
     state = AssessmentState(scope_description=scope.describe())
 
     def scanner_factory(host, port_count):
-        return NetworkScanner([host], port_count)
+        return NetworkScanner([host], port_count, udp=udp, ipv6=ipv6)
 
     executor = ActionExecutor(policy=policy, state=state, scanner_factory=scanner_factory,
                               exploit_manager=ExploitManager(), default_top_ports=top_ports)
@@ -82,7 +106,8 @@ def build_interactive_session(scope_entries, top_ports, authorized_modules, auto
     return InteractiveSession(policy=policy, executor=executor, planner=planner, state=state)
 
 
-def run_interactive_mode(scope_entries, top_ports, authorized_modules, auto_approve=False):
+def run_interactive_mode(scope_entries, top_ports, authorized_modules, auto_approve=False,
+                        udp=False, ipv6=False):
     """
     Runs interactive attack mode, turning scope/config errors into a clean exit message.
 
@@ -96,7 +121,13 @@ def run_interactive_mode(scope_entries, top_ports, authorized_modules, auto_appr
         int: Process exit code.
     """
     try:
-        session = build_interactive_session(scope_entries, top_ports, authorized_modules, auto_approve)
+        scope = TargetScope.parse(scope_entries)
+        ipv6_error = _ipv6_scope_error(scope, ipv6)
+        if ipv6_error:
+            print('Error: {}'.format(ipv6_error))
+            return 2
+        session = build_interactive_session(
+            scope_entries, top_ports, authorized_modules, auto_approve, udp=udp, ipv6=ipv6)
     except ScopeError as error:
         print('Error: {}'.format(error))
         return 2
@@ -131,6 +162,10 @@ def build_parser():
                              'The target scope and --authorize-module allowlist are still enforced.')
     parser.add_argument('--no-serve', action='store_true', dest='no_serve',
                         help='Write the batch scan and exit. By default the report viewer stays up on port 1337.')
+    parser.add_argument('--udp', action='store_true',
+                        help='Also scan UDP with the same two passes and timeouts. Off by default.')
+    parser.add_argument('--ipv6', action='store_true',
+                        help='Scan IPv6 targets. Off by default. IPv6 scope is refused without this flag.')
     return parser
 
 
@@ -165,9 +200,13 @@ def run(argv=None):
         parser.error('--no-serve applies to a batch scan.')
 
     if args.interactive:
-        return run_interactive_mode(args.scope, args.top_ports, args.authorized_modules, args.auto_approve)
+        return run_interactive_mode(
+            args.scope, args.top_ports, args.authorized_modules, args.auto_approve,
+            udp=args.udp, ipv6=args.ipv6)
 
-    return run_batch(args.scope, args.top_ports, args.authorized_modules, serve=not args.no_serve)
+    return run_batch(
+        args.scope, args.top_ports, args.authorized_modules, serve=not args.no_serve,
+        udp=args.udp, ipv6=args.ipv6)
 
 
 if __name__ == '__main__':
