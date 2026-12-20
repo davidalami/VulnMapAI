@@ -130,6 +130,10 @@ class DecisionRankConstants:
     UNKNOWN_VERSIONS = frozenset({"", "-", "?", "unknown", "null", "none", "n/a"})
     UNCONFIGURED = "BASETEN_API_KEY is not set; ranking candidates with the local heuristic."
     REQUEST_FAILED = "Decision model request failed; ranking candidates with the local heuristic."
+    # Stored on a coverage row. "none" means the shortlist was empty, so neither method ranked.
+    METHOD_BASETEN = "baseten"
+    METHOD_HEURISTIC = "heuristic"
+    METHOD_NONE = "none"
 
 
 class FindingConstants:
@@ -210,5 +214,20 @@ class PenetrationTesterConstants:
     STATUS_COMPLETED = "completed"
     STATUS_FAILED = "failed"
     RUN_FILE = "run.json"
+
+
+class CoverageConstants:
+    """Per-host coverage stored in run.json, and the summary written from those rows."""
+
+    LOOKUP_RAN = "ran"
+    LOOKUP_SKIPPED = "skipped"
+    LOOKUP_FAILED = "failed"
+    LOOKUP_PENDING = "pending"
+
+    SCAN_FAILED = "The scan did not finish."
+    NO_HOSTS = "The scan reported no hosts."
+    CHECKED = "Checked {count} {noun}."
+    NO_ADVISORIES = "No advisories were stored."
+    STORED_ADVISORIES = "Stored advisories:"
     
 

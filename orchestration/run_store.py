@@ -160,16 +160,20 @@ class ScanRun:
         write_json_atomic(destination, payload)
         return destination
 
-    def finish(self, status, advisories=None):
+    def finish(self, status, advisories=None, coverage=None, summary=None):
         """
-        Records a terminal status, the time the scan stopped, and the advisories retrieved.
+        Records a terminal status, the time the scan stopped, the advisories, and the coverage.
 
         Advisories are stored once per host, with the ports where each matched, rather than repeated
-        in every service file that cites the same record.
+        in every service file that cites the same record. Coverage is one row per host the scan
+        checked, including a host with no open ports. The summary is written from those rows and
+        from the stored advisories.
 
         Args:
             status (str): `completed` or `failed`.
             advisories (dict): Host to a list of advisory records. Omitted when nothing was retrieved.
+            coverage (list): One coverage row per host. Omitted when none were recorded.
+            summary (str): The scan summary written from the coverage rows and advisories.
 
         Raises:
             ValueError: If `status` is not a terminal status.
@@ -181,6 +185,8 @@ class ScanRun:
         payload['status'] = status
         payload['finish'] = datetime.now(timezone.utc).isoformat()
         payload['advisories'] = dict(advisories or {})
+        payload['coverage'] = list(coverage or [])
+        payload['summary'] = summary if isinstance(summary, str) else ''
         write_json_atomic(record_path, payload)
 
 
@@ -208,6 +214,8 @@ def create_scan_run(root, targets):
         'finish': None,
         'status': PenetrationTesterConstants.STATUS_RUNNING,
         'advisories': {},
+        'coverage': [],
+        'summary': '',
     })
     return ScanRun(directory)
 
@@ -316,7 +324,7 @@ def list_runs(root):
         root (Path): The report directory.
 
     Returns:
-        list: Dicts with `id`, `targets`, `start`, `finish`, and `status`.
+        list: Dicts with `id`, `targets`, `start`, `finish`, `status`, `coverage`, and `summary`.
     """
     folder = Path(root)
     if not folder.is_dir():
@@ -363,6 +371,8 @@ def _read_summary(directory):
         'finish': payload.get('finish') if isinstance(payload.get('finish'), str) else None,
         'status': payload.get('status') if isinstance(payload.get('status'), str) else None,
         'advisories': _read_advisories(payload.get('advisories')),
+        'coverage': _read_coverage(payload.get('coverage')),
+        'summary': payload.get('summary') if isinstance(payload.get('summary'), str) else '',
     }
 
 
@@ -408,6 +418,21 @@ def advisories_for(root, run_id, host, port):
         return []
     stored = _read_advisories(record.get('advisories')).get(str(host), [])
     return [item for item in stored if port in item.get('ports', [])]
+
+
+def _read_coverage(raw):
+    """
+    Reads the per-host coverage rows from a run record.
+
+    Args:
+        raw: The stored `coverage` value.
+
+    Returns:
+        list: Rows that name a host. Anything else is dropped.
+    """
+    if not isinstance(raw, list):
+        return []
+    return [row for row in raw if isinstance(row, dict) and isinstance(row.get('host'), str)]
 
 
 def _read_advisories(raw):

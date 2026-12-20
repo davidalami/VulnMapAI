@@ -76,6 +76,8 @@ class NetworkScanner:
         self.udp = bool(udp)
         self.ipv6 = bool(ipv6)
         self.output_dir = Path(output_dir) if output_dir is not None else None
+        # Hosts nmap reported during the latest scan, including hosts with no open ports.
+        self.observed_hosts = []
         self.ports = NetworkScanner._load_common_ports(COMMON_PORTS)
         # Created per scan rather than here: a multiprocessing.Queue holds pipe and semaphore handles, so
         # one per instance would leak descriptors across a long-lived process that builds a scanner per
@@ -300,6 +302,13 @@ class NetworkScanner:
         )
         self._save_xml(filename, port_scanner)
 
+        # A host with every requested port closed is still a host this scan checked. The parent
+        # only sees queue items, and pass one runs in child processes, so the observation has to
+        # travel with the open ports.
+        for scanned_host in port_scanner.all_hosts():
+            if self._host_in_targets(scanned_host):
+                self.results_queue.put({'host': scanned_host, 'observed': True})
+
         for port_info in self._open_ports_from_scan(port_scanner, protocol):
             self.results_queue.put(port_info)
 
@@ -443,10 +452,12 @@ class NetworkScanner:
             port_ranges (list): Port-index ranges for the workers.
 
         Returns:
-            tuple: (open port records, ScanFailed or None).
+            tuple: (open port records, ScanFailed or None, hosts nmap reported).
         """
         self.results_queue = multiprocessing.Queue()
         open_ports = []
+        observed = []
+        seen = set()
         failure = None
         try:
             processes = self._create_processes(subnet_address, port_ranges, protocol)
@@ -454,12 +465,18 @@ class NetworkScanner:
                 # Collect as the generator yields. list() would drop those ports when a worker
                 # failure raises after the results were already produced.
                 for item in self._yield_results(processes):
+                    if item.get('observed') and 'port' not in item:
+                        host = item.get('host')
+                        if host and host not in seen:
+                            seen.add(host)
+                            observed.append(host)
+                        continue
                     open_ports.append(item)
             except ScanFailed as error:
                 failure = error
         finally:
             self._close_queue()
-        return open_ports, failure
+        return open_ports, failure, observed
 
     def _ports_by_host(self, open_ports: List[Dict]) -> Dict[str, List[int]]:
         """
@@ -652,6 +669,7 @@ class NetworkScanner:
         """
         cpu_count = multiprocessing.cpu_count()
         port_ranges = self._port_ranges(self.top_ports, cpu_count)
+        self.observed_hosts = []
 
         self.logger.info(f"Starting the scanning process with {len(port_ranges)} processes "
                          f"for {self.top_ports} most common ports")
@@ -661,7 +679,10 @@ class NetworkScanner:
             ipv6 = self._target_network(subnet_address).version == 6
             failure = None
             for protocol in self._protocols():
-                open_ports, pass_failure = self._pass_one(subnet_address, protocol, port_ranges)
+                open_ports, pass_failure, observed = self._pass_one(subnet_address, protocol, port_ranges)
+                for host in observed:
+                    if host not in self.observed_hosts:
+                        self.observed_hosts.append(host)
                 if pass_failure is not None and failure is None:
                     failure = pass_failure
                 for host, ports in self._ports_by_host(open_ports).items():
