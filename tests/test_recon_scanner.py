@@ -477,6 +477,28 @@ def test_execute_scan_versions_only_open_ports_and_then_runs_allowlisted_checks(
     assert scanner.observed_hosts == ['10.0.0.5']
 
 
+def test_pass_one_open_ports_are_kept_when_version_detection_fails(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    monkeypatch.setattr('recon.async_scanner.multiprocessing.Process', _InlineProcess)
+
+    def fake_scan(hosts, ports, arguments):
+        if '-sV' in arguments:
+            raise RuntimeError('version scan failed')
+        return _FakeScan({
+            '10.0.0.5': _tcp_host({
+                80: {'state': 'open'},
+            }),
+        })
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    with pytest.raises(ScanFailed, match='version detection failed'):
+        list(scanner.execute_scan())
+
+    assert scanner.observed_hosts == ['10.0.0.5']
+    assert scanner.open_ports == [{'host': '10.0.0.5', 'port': 80, 'protocol': 'tcp'}]
+
+
 def test_pass_one_reports_a_host_with_no_open_ports(monkeypatch):
     scanner = NetworkScanner(['10.0.0.5'], 1)
     monkeypatch.setattr('recon.async_scanner.multiprocessing.Process', _InlineProcess)

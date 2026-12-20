@@ -136,9 +136,17 @@ def _host_lines(row):
         return lines
 
     services = row.get("services") if isinstance(row.get("services"), list) else []
+    recorded = set()
     for service in services:
         if isinstance(service, dict):
+            recorded.add((service.get("port"), service.get("protocol") or "tcp"))
             lines.append("  {}".format(_service_line(service)))
+    for item in opened:
+        if not isinstance(item, dict):
+            continue
+        key = (item.get("port"), item.get("protocol") or "tcp")
+        if key not in recorded:
+            lines.append("  {}: advisory lookup and ranking did not finish.".format(_port_label(item)))
     return lines
 
 

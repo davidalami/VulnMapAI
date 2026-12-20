@@ -78,6 +78,8 @@ class NetworkScanner:
         self.output_dir = Path(output_dir) if output_dir is not None else None
         # Hosts nmap reported during the latest scan, including hosts with no open ports.
         self.observed_hosts = []
+        # Open ports from pass one. Kept even when version detection fails before a service is yielded.
+        self.open_ports = []
         self.ports = NetworkScanner._load_common_ports(COMMON_PORTS)
         # Created per scan rather than here: a multiprocessing.Queue holds pipe and semaphore handles, so
         # one per instance would leak descriptors across a long-lived process that builds a scanner per
@@ -670,6 +672,7 @@ class NetworkScanner:
         cpu_count = multiprocessing.cpu_count()
         port_ranges = self._port_ranges(self.top_ports, cpu_count)
         self.observed_hosts = []
+        self.open_ports = []
 
         self.logger.info(f"Starting the scanning process with {len(port_ranges)} processes "
                          f"for {self.top_ports} most common ports")
@@ -683,6 +686,20 @@ class NetworkScanner:
                 for host in observed:
                     if host not in self.observed_hosts:
                         self.observed_hosts.append(host)
+                # Record pass-one ports before version detection. A failure there must not
+                # turn a host that had an open port into a coverage row with none.
+                for item in open_ports:
+                    host = item.get('host')
+                    port = item.get('port')
+                    if host is None or port is None or not self._host_in_targets(host):
+                        continue
+                    record = {
+                        'host': str(host),
+                        'port': port,
+                        'protocol': item.get('protocol') or protocol,
+                    }
+                    if record not in self.open_ports:
+                        self.open_ports.append(record)
                 if pass_failure is not None and failure is None:
                     failure = pass_failure
                 for host, ports in self._ports_by_host(open_ports).items():

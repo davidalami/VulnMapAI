@@ -49,6 +49,20 @@ def test_summary_is_written_from_coverage_rows_and_stored_advisories():
     assert 'missing' not in summary
 
 
+def test_an_open_port_without_a_finished_service_is_not_reported_as_closed():
+    summary = scan_summary([{
+        'host': '10.0.0.5',
+        'ports_requested': 17,
+        'protocols': ['tcp'],
+        'ports_open': [{'port': 80, 'protocol': 'tcp'}],
+        'services': [],
+    }], {}, 'failed')
+
+    assert 'no open ports' not in summary
+    assert 'open 80/tcp' in summary
+    assert '80/tcp: advisory lookup and ranking did not finish.' in summary
+
+
 def test_only_single_addresses_are_requested_hosts():
     scope = TargetScope.parse(['10.0.0.5', '10.0.0.0/24', 'fd00::1'])
     assert requested_hosts(scope) == ['10.0.0.5', 'fd00::1']

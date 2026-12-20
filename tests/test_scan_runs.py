@@ -601,6 +601,36 @@ def test_summary_lists_stored_advisories_and_a_lookup_that_ran(batch):
     assert 'CVE-2021-41773 on 10.0.0.5 ports 80' in saved['summary']
 
 
+def test_failed_version_detection_keeps_the_pass_one_open_port(batch, monkeypatch):
+    class VersionFailScanner(ScriptedScanner):
+        def __init__(self, targets, top_ports):
+            super().__init__(targets, top_ports)
+            self.observed_hosts = ['10.0.0.5']
+            self.open_ports = [{'host': '10.0.0.5', 'port': 80, 'protocol': 'tcp'}]
+
+        def execute_scan(self):
+            raise RuntimeError('version detection failed')
+
+    monkeypatch.setattr('orchestration.pentest.NetworkScanner', VersionFailScanner)
+
+    with pytest.raises(RuntimeError, match='version detection failed'):
+        PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root']).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    saved = json.loads((directory / 'run.json').read_text())
+    assert saved['status'] == 'failed'
+    assert saved['coverage'] == [{
+        'host': '10.0.0.5',
+        'ports_requested': 17,
+        'protocols': ['tcp'],
+        'ports_open': [{'port': 80, 'protocol': 'tcp'}],
+        'services': [],
+    }]
+    assert 'no open ports' not in saved['summary']
+    assert 'open 80/tcp' in saved['summary']
+    assert 'advisory lookup and ranking did not finish' in saved['summary']
+
+
 def test_a_failed_scan_keeps_coverage_for_hosts_already_checked(batch, monkeypatch):
     class SecondBoomAdvisor(RecordingAdvisor):
         def prepare_report(self):
