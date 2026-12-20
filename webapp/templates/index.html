@@ -27,6 +27,39 @@
             <p>Status: {{ current.status }}</p>
             <p>Started: {{ current.start }}</p>
             <p>Finished: {{ current.finish or "not yet" }}</p>
+            {% if current.summary %}
+                <h6>Scan summary</h6>
+                <p style="white-space: pre-wrap;">{{ current.summary }}</p>
+            {% endif %}
+            {% if current.coverage %}
+                <h6>Coverage</h6>
+                <ul class="collection">
+                    {% for row in current.coverage %}
+                        <li class="collection-item">
+                            {{ row.host }}:
+                            requested {{ row.ports_requested }} ports
+                            {% if row.ports_open %}
+                                — open
+                                {% for item in row.ports_open %}
+                                    {{ item.port }}/{{ item.protocol or 'tcp' }}{% if not loop.last %}, {% endif %}
+                                {% endfor %}
+                            {% else %}
+                                — no open ports
+                            {% endif %}
+                            {% for service in row.services or [] %}
+                                <div>
+                                    {{ service.port }}/{{ service.protocol or 'tcp' }}:
+                                    advisory lookup {{ service.advisory_lookup }}
+                                    {% if service.advisory_reason %}
+                                        ({{ service.advisory_reason }})
+                                    {% endif %}
+                                    ; ranking {{ service.ranking or 'unfinished' }}
+                                </div>
+                            {% endfor %}
+                        </li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
             <ul class="collection">
                 {% for file in services %}
                     <li class="collection-item">

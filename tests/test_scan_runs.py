@@ -54,11 +54,13 @@ class ScriptedScanner:
     """Stands in for NetworkScanner and yields whatever the test queued."""
 
     results = []
+    observed_hosts = []
     created = []
 
     def __init__(self, targets, top_ports):
         self.targets = list(targets)
         self.top_ports = top_ports
+        self.observed_hosts = list(ScriptedScanner.observed_hosts)
         ScriptedScanner.created.append(self)
 
     def execute_scan(self):
@@ -100,6 +102,7 @@ class RecordingExploitManager:
             candidates=[ExploitCandidate(path='unix/http/example', name='example',
                                          version_confirmed=False, relevance=3)],
             runs=list(RecordingExploitManager.runs),
+            ranking='heuristic',
         )
 
 
@@ -139,6 +142,7 @@ class BoomAdvisor(RecordingAdvisor):
 def batch(monkeypatch, tmp_path):
     """Points a batch scan at tmp_path and replaces nmap, Metasploit, and the LLM."""
     ScriptedScanner.results = [IN_SCOPE]
+    ScriptedScanner.observed_hosts = []
     ScriptedScanner.created = []
     RecordingExploitManager.seen = []
     RecordingExploitManager.runs = []
@@ -527,6 +531,131 @@ def test_tcp_and_udp_on_the_same_port_keep_separate_reports(batch):
     assert udp['finding']['identity']['protocol'] == 'udp'
 
 
+def test_coverage_records_lookup_ranking_and_a_host_with_no_open_ports(batch):
+    RecordingAdvisor.records = []
+    RecordingAdvisor.reason = RetrievalConstants.REASON_GENERIC_SERVICE
+    ScriptedScanner.results = [IN_SCOPE]
+    ScriptedScanner.observed_hosts = ['10.0.0.5', '10.0.0.8']
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root']).scan_and_report()
+
+    summary, directory = _only_run(batch['root'])
+    record = json.loads((directory / 'run.json').read_text())
+    rows = {row['host']: row for row in record['coverage']}
+    assert set(rows) == {'10.0.0.5', '10.0.0.8'}
+    assert rows['10.0.0.5']['ports_requested'] == 17
+    assert rows['10.0.0.5']['ports_open'] == [{'port': 80, 'protocol': 'tcp'}]
+    assert rows['10.0.0.5']['services'] == [{
+        'port': 80,
+        'protocol': 'tcp',
+        'advisory_lookup': 'skipped',
+        'advisory_reason': RetrievalConstants.REASON_GENERIC_SERVICE,
+        'ranking': 'heuristic',
+    }]
+    assert rows['10.0.0.8']['ports_open'] == []
+    assert rows['10.0.0.8']['services'] == []
+    assert '10.0.0.8: requested 17 TCP ports; no open ports.' in record['summary']
+    assert 'advisory lookup skipped' in record['summary']
+    assert RetrievalConstants.REASON_GENERIC_SERVICE in record['summary']
+    assert 'ranking used the local heuristic' in record['summary']
+    assert summary['summary'] == record['summary']
+    assert not (directory / '10.0.0.8_80.json').exists()
+
+
+def test_a_completed_scan_of_one_address_records_that_host_when_nothing_answered(batch):
+    ScriptedScanner.results = []
+    ScriptedScanner.observed_hosts = []
+
+    PenetrationTester(TargetScope.parse(['10.0.0.5']), 4, report_root=batch['root']).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    record = json.loads((directory / 'run.json').read_text())
+    assert record['status'] == 'completed'
+    assert record['coverage'] == [{
+        'host': '10.0.0.5',
+        'ports_requested': 4,
+        'protocols': ['tcp'],
+        'ports_open': [],
+        'services': [],
+    }]
+    assert '10.0.0.5: requested 4 TCP ports; no open ports.' in record['summary']
+    assert [path.name for path in directory.iterdir()] == ['run.json']
+
+
+def test_summary_lists_stored_advisories_and_a_lookup_that_ran(batch):
+    record = {
+        'id': 'CVE-2021-41773', 'source': 'nvd', 'url': 'https://nvd.nist.gov/vuln/detail/CVE-2021-41773',
+        'title': 'Apache path traversal', 'summary': 'Apache HTTP Server 2.4.49.',
+        'references': [], 'score': {}, 'cwe': [],
+    }
+    RecordingAdvisor.records = [record]
+    ScriptedScanner.results = [IN_SCOPE]
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 1, report_root=batch['root']).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    saved = json.loads((directory / 'run.json').read_text())
+    assert saved['coverage'][0]['services'][0]['advisory_lookup'] == 'ran'
+    assert saved['coverage'][0]['services'][0]['advisory_reason'] == ''
+    assert 'advisory lookup ran' in saved['summary']
+    assert 'CVE-2021-41773 on 10.0.0.5 ports 80' in saved['summary']
+
+
+def test_failed_version_detection_keeps_the_pass_one_open_port(batch, monkeypatch):
+    class VersionFailScanner(ScriptedScanner):
+        def __init__(self, targets, top_ports):
+            super().__init__(targets, top_ports)
+            self.observed_hosts = ['10.0.0.5']
+            self.open_ports = [{'host': '10.0.0.5', 'port': 80, 'protocol': 'tcp'}]
+
+        def execute_scan(self):
+            raise RuntimeError('version detection failed')
+
+    monkeypatch.setattr('orchestration.pentest.NetworkScanner', VersionFailScanner)
+
+    with pytest.raises(RuntimeError, match='version detection failed'):
+        PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root']).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    saved = json.loads((directory / 'run.json').read_text())
+    assert saved['status'] == 'failed'
+    assert saved['coverage'] == [{
+        'host': '10.0.0.5',
+        'ports_requested': 17,
+        'protocols': ['tcp'],
+        'ports_open': [{'port': 80, 'protocol': 'tcp'}],
+        'services': [],
+    }]
+    assert 'no open ports' not in saved['summary']
+    assert 'open 80/tcp' in saved['summary']
+    assert 'advisory lookup and ranking did not finish' in saved['summary']
+
+
+def test_a_failed_scan_keeps_coverage_for_hosts_already_checked(batch, monkeypatch):
+    class SecondBoomAdvisor(RecordingAdvisor):
+        def prepare_report(self):
+            if json.loads(self.discovery_result)['host'] == '10.0.0.6':
+                raise RuntimeError('llm down')
+            return super().prepare_report()
+
+    monkeypatch.setattr('orchestration.pentest.Advisor', SecondBoomAdvisor)
+    ScriptedScanner.results = [IN_SCOPE, SECOND_SERVICE]
+    ScriptedScanner.observed_hosts = ['10.0.0.5']
+
+    with pytest.raises(RuntimeError, match='llm down'):
+        PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 1, report_root=batch['root']).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    saved = json.loads((directory / 'run.json').read_text())
+    assert saved['status'] == 'failed'
+    rows = {row['host']: row for row in saved['coverage']}
+    assert rows['10.0.0.5']['services'][0]['advisory_lookup'] == 'ran'
+    assert rows['10.0.0.6']['ports_open'] == [{'port': 22, 'protocol': 'tcp'}]
+    assert rows['10.0.0.6']['services'][0]['advisory_lookup'] == 'pending'
+    assert saved['summary'].startswith('The scan did not finish.')
+    assert '10.0.0.8' not in rows
+
+
 def test_udp_flag_is_passed_to_the_scanner(batch):
     code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve', '--udp'])
 
@@ -631,6 +760,33 @@ def test_empty_report_folder_says_there_are_no_scans(tmp_path):
     body = webapp.app.test_client().get('/').get_data(as_text=True)
 
     assert 'No scans yet.' in body
+
+
+def test_run_page_shows_coverage_for_a_host_with_no_open_ports(tmp_path):
+    directory = tmp_path / 'covered'
+    directory.mkdir()
+    (directory / 'run.json').write_text(json.dumps({
+        'targets': ['10.0.0.0/24'],
+        'start': '2026-06-01T00:00:00+00:00',
+        'finish': '2026-06-01T00:01:00+00:00',
+        'status': 'completed',
+        'summary': 'Checked 1 host.\n10.0.0.8: requested 17 TCP ports; no open ports.',
+        'coverage': [{
+            'host': '10.0.0.8',
+            'ports_requested': 17,
+            'protocols': ['tcp'],
+            'ports_open': [],
+            'services': [],
+        }],
+    }))
+    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
+
+    body = webapp.app.test_client().get('/run/covered').get_data(as_text=True)
+
+    assert 'Scan summary' in body
+    assert '10.0.0.8: requested 17 TCP ports; no open ports.' in body
+    assert 'no open ports' in body
+    assert 'No services were recorded.' in body
 
 
 def test_running_run_with_no_services_is_listed(tmp_path):

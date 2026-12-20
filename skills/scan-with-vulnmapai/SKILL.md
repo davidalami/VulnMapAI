@@ -45,7 +45,7 @@ Pass `--no-serve` when the user does not want the page. The process then writes 
 
 ## Read the report
 
-Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). The run directory also holds the nmap XML from the port scan and from the version scan. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
+Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). It also records `coverage`, one row per host the scan checked, and `summary`, written from those rows and the stored advisories. A host with no open ports still has a coverage row. Each row records the ports requested, the ports that were open, whether the advisory lookup ran or was skipped and why, and whether ranking used Baseten or the local heuristic. The run directory also holds the nmap XML from the port scan and from the version scan. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`. Read `summary` and `coverage` before treating a run with no service files as a clean result.
 
 One JSON file is written per discovered service, named `<host>_<port>.json` for TCP, for example `10.0.0.5_80.json`, and `<host>_<port>_udp.json` for UDP. The file appears only after its payload is complete. A host outside `--scope` is not written.
 
@@ -61,5 +61,7 @@ Each service file has these keys:
 `version_confirmed` means the discovered version text appears in the module. It is not permission to run it.
 
 The advisory records themselves are in `run.json` under `advisories`, keyed by host, each with the `ports` where it matched. `finding.advisory_ids` may be empty. Say so, and give `advisory_reason` when it is set. Do not fill the gap with vulnerabilities the model mentioned but the lookup did not return.
+
+Tell the user what the coverage rows say. A skipped lookup, a ranking that used the local heuristic, and a host with no open ports are part of the result. Do not infer those from a missing service file or from the log.
 
 If the user then names a module path that appears in `finding.candidates` and asks to run it, that is a second invocation with `--authorize-module <path>` repeated for each path they named. That run keeps the ranked candidates and adds `proof_of_concept` only if a session actually opened. Do not add the flag because a rank was high, and do not invent a path or a shell command.

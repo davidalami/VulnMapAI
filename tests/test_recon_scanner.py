@@ -257,7 +257,11 @@ def test_pass_one_records_only_open_ports_and_writes_xml(tmp_path, monkeypatch):
 
     found = scanner._drain_queue()
     scanner._close_queue()
-    assert found == [{'host': '10.0.0.5', 'protocol': 'tcp', 'port': 80, 'name': 'http'}]
+    assert {'host': '10.0.0.5', 'observed': True} in found
+    assert {'host': '10.0.0.5', 'protocol': 'tcp', 'port': 80, 'name': 'http'} in found
+    assert [item for item in found if item.get('port')] == [
+        {'host': '10.0.0.5', 'protocol': 'tcp', 'port': 80, 'name': 'http'},
+    ]
     assert '-sV' not in scan.calls[0][2]
     written = list(tmp_path.glob('nmap-pass1-tcp-*.xml'))
     assert len(written) == 1
@@ -470,6 +474,48 @@ def test_execute_scan_versions_only_open_ports_and_then_runs_allowlisted_checks(
         'http-title', 'http-headers',
     }
     assert scanner.results_queue is None
+    assert scanner.observed_hosts == ['10.0.0.5']
+
+
+def test_pass_one_open_ports_are_kept_when_version_detection_fails(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    monkeypatch.setattr('recon.async_scanner.multiprocessing.Process', _InlineProcess)
+
+    def fake_scan(hosts, ports, arguments):
+        if '-sV' in arguments:
+            raise RuntimeError('version scan failed')
+        return _FakeScan({
+            '10.0.0.5': _tcp_host({
+                80: {'state': 'open'},
+            }),
+        })
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    with pytest.raises(ScanFailed, match='version detection failed'):
+        list(scanner.execute_scan())
+
+    assert scanner.observed_hosts == ['10.0.0.5']
+    assert scanner.open_ports == [{'host': '10.0.0.5', 'port': 80, 'protocol': 'tcp'}]
+
+
+def test_pass_one_reports_a_host_with_no_open_ports(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    monkeypatch.setattr('recon.async_scanner.multiprocessing.Process', _InlineProcess)
+
+    def fake_scan(hosts, ports, arguments):
+        return _FakeScan({
+            '10.0.0.5': _tcp_host({
+                80: {'state': 'closed'},
+            }),
+        })
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    found = list(scanner.execute_scan())
+
+    assert found == []
+    assert scanner.observed_hosts == ['10.0.0.5']
 
 
 def test_unnamed_service_gets_no_followup(monkeypatch):

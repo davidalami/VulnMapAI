@@ -2,7 +2,7 @@ import pytest
 
 from constants import DecisionRankConstants
 from exploit.decision import DecisionRankError, accepted_ranking
-from exploit.metasploit import ExploitManager, rank_modules
+from exploit.metasploit import ExploitManager, rank_modules, rank_modules_with_method
 
 
 INDEX = [
@@ -244,6 +244,26 @@ def test_model_rejection_of_every_module_does_not_fall_back_to_the_heuristic():
     assert rank_modules(INDEX, "ftp", "", post=post) == []
 
 
+def test_ranking_method_is_the_one_that_actually_ran():
+    _, post = ranking_post({PROFTPD: 0.86})
+    kept, method = rank_modules_with_method(INDEX, "ProFTPD", "1.3.3a", post=post)
+    assert [candidate.path for candidate in kept] == [PROFTPD]
+    assert method == DecisionRankConstants.METHOD_BASETEN
+
+    rejected, rejected_method = rank_modules_with_method(
+        INDEX, "ftp", "", post=ranking_post({PROFTPD: 0.2, VSFTPD: 0.1})[1])
+    assert rejected == []
+    assert rejected_method == DecisionRankConstants.METHOD_BASETEN
+
+    fallback, fallback_method = rank_modules_with_method(INDEX, "ProFTPD", "1.3.3c")
+    assert fallback
+    assert fallback_method == DecisionRankConstants.METHOD_HEURISTIC
+
+    empty, empty_method = rank_modules_with_method(INDEX, "no-such-service", "1.0")
+    assert empty == []
+    assert empty_method == DecisionRankConstants.METHOD_NONE
+
+
 def test_version_confirmed_stays_a_text_match_when_the_model_keeps_the_module():
     _, post = ranking_post({PROFTPD: 0.86})
     found = rank_modules(INDEX, "ProFTPD", "1.3.3a", post=post)
@@ -303,6 +323,18 @@ def test_request_error_uses_the_heuristic():
 
     found = rank_modules(INDEX, "ProFTPD", "1.3.3c", post=post)
     assert [candidate.relevance for candidate in found] == [7]
+
+
+def test_exploit_target_records_the_ranking_method():
+    manager = ExploitManager()
+    manager.msf_index = INDEX
+
+    ranked = manager.exploit_target({'host': '10.0.0.5', 'port': 21}, 'ProFTPD', '1.3.3c')
+    unnamed = manager.exploit_target({'host': '10.0.0.5', 'port': 21}, '', '')
+
+    assert ranked.ranking == DecisionRankConstants.METHOD_HEURISTIC
+    assert unnamed.candidates == []
+    assert unnamed.ranking == DecisionRankConstants.METHOD_NONE
 
 
 def test_manager_ranks_through_the_decision_model(monkeypatch):
