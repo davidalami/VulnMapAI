@@ -22,18 +22,18 @@
                     </li>
                 {% endfor %}
             </ul>
-            {% if runs | length > 1 %}
+            {% if comparable | length > 1 %}
                 <p><a href="/compare">Compare two scans</a></p>
                 <form action="/compare" method="get" class="section">
                     <label for="left">Earlier or first scan</label>
                     <select id="left" name="left" class="browser-default">
-                        {% for run in runs %}
+                        {% for run in comparable %}
                             <option value="{{ run.id }}">{{ run.start }} — {{ run.targets | join(', ') }} ({{ run.status }})</option>
                         {% endfor %}
                     </select>
                     <label for="right">Later or second scan</label>
                     <select id="right" name="right" class="browser-default">
-                        {% for run in runs %}
+                        {% for run in comparable %}
                             <option value="{{ run.id }}" {% if loop.index == 2 %}selected{% endif %}>{{ run.start }} — {{ run.targets | join(', ') }} ({{ run.status }})</option>
                         {% endfor %}
                     </select>

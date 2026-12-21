@@ -886,3 +886,24 @@ def test_compare_rejects_a_missing_run_and_the_same_run_twice(viewer):
     assert viewer.get('/compare/missing/newer').status_code == 404
     assert viewer.get('/compare/newer/newer').status_code == 404
     assert viewer.get('/compare/newer/../older').status_code == 404
+
+
+def test_compare_rejects_a_run_that_is_still_running(tmp_path):
+    _write_run(tmp_path, 'older', '2026-01-01T00:00:00+00:00', {
+        '10.0.0.1_80.json': {
+            'title': 'older service', 'exploits': [], 'discoveries': '', 'advise': '',
+            'full_discovery_result': {'host': '10.0.0.1', 'port': 80},
+        },
+    })
+    _write_run(
+        tmp_path, 'open-run', '2026-06-01T00:00:00+00:00', {},
+        status='running', finish=None,
+    )
+    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
+    webapp.app.config['OPEN_RUN'] = None
+    client = webapp.app.test_client()
+
+    assert client.get('/compare/older/open-run').status_code == 404
+    body = client.get('/compare').get_data(as_text=True)
+    assert 'open-run' not in body
+    assert 'Two saved scans are needed before they can be compared.' in body

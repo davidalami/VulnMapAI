@@ -10,10 +10,16 @@ service file. Older reports with no finding block are still read from the servic
 import json
 from pathlib import Path
 
+from constants import PenetrationTesterConstants
 from orchestration.run_store import (
     read_run_record,
     run_directory,
     service_filenames,
+)
+
+_FINISHED_STATUSES = (
+    PenetrationTesterConstants.STATUS_COMPLETED,
+    PenetrationTesterConstants.STATUS_FAILED,
 )
 
 
@@ -31,13 +37,15 @@ def compare_runs(root, left_id, right_id):
 
     Raises:
         FileNotFoundError: If either id is missing, unsafe, or not a run.
-        ValueError: If both ids name the same run.
+        ValueError: If both ids name the same run, or either run has not finished.
     """
     if left_id == right_id:
         raise ValueError(left_id)
 
     left = _load_run(root, left_id)
     right = _load_run(root, right_id)
+    if left['status'] not in _FINISHED_STATUSES or right['status'] not in _FINISHED_STATUSES:
+        raise ValueError(left_id if left['status'] not in _FINISHED_STATUSES else right_id)
     earlier, later = _chronological(left, right)
 
     earlier_ports = earlier['ports']

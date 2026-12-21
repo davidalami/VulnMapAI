@@ -112,7 +112,10 @@ def _render_index(run_id=None):
         except FileNotFoundError:
             return 'Scan not found.', 404
 
-    return render_template('index.html', runs=runs, current=current, services=services)
+    return render_template(
+        'index.html', runs=runs, current=current, services=services,
+        comparable=_finished_runs(runs),
+    )
 
 
 @app.route('/')
@@ -137,6 +140,19 @@ def show_run(run_id):
     return _render_index(run_id)
 
 
+def _finished_runs(runs):
+    """
+    Keeps runs that have finished, so a scan still in progress is not compared.
+
+    Args:
+        runs (list): Summaries from list_runs().
+
+    Returns:
+        list: Runs whose status is `completed` or `failed`.
+    """
+    return [run for run in runs if run.get('status') in ('completed', 'failed')]
+
+
 def _compare_page(left_id=None, right_id=None):
     """
     Renders the compare picker, or the diff for two runs.
@@ -148,7 +164,7 @@ def _compare_page(left_id=None, right_id=None):
     Returns:
         The rendered compare page, or a 404 when a named run cannot be compared.
     """
-    runs = list_runs(_report_root())
+    runs = _finished_runs(list_runs(_report_root()))
     if not left_id or not right_id:
         return render_template('compare.html', runs=runs, diff=None)
 

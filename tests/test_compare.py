@@ -196,3 +196,49 @@ def test_legacy_reports_still_compare(tmp_path):
     assert diff['modules_unconfirmed'] == [{
         'host': '10.0.0.1', 'port': 80, 'protocol': 'tcp', 'path': 'unix/http/x',
     }]
+
+
+def test_a_running_scan_is_not_compared(tmp_path):
+    _write_run(tmp_path, 'earlier', '2026-01-01T00:00:00+00:00', {
+        'coverage': [{
+            'host': '10.0.0.5',
+            'ports_open': [{'port': 80, 'protocol': 'tcp'}],
+        }],
+        'advisories': {
+            '10.0.0.5': [{'id': 'CVE-2021-41773', 'source': 'nvd', 'ports': [80]}],
+        },
+    }, {
+        '10.0.0.5_80.json': _service('10.0.0.5', 80),
+    })
+    _write_run(tmp_path, 'running', '2026-06-01T00:00:00+00:00', {
+        'status': 'running',
+        'coverage': [],
+        'advisories': {},
+    }, {})
+
+    try:
+        compare_runs(tmp_path, 'earlier', 'running')
+    except ValueError:
+        return
+    raise AssertionError('a running scan was compared')
+
+
+def test_a_failed_scan_can_still_be_compared(tmp_path):
+    _write_run(tmp_path, 'earlier', '2026-01-01T00:00:00+00:00', {
+        'coverage': [{
+            'host': '10.0.0.5',
+            'ports_open': [{'port': 80, 'protocol': 'tcp'}],
+        }],
+    }, {})
+    _write_run(tmp_path, 'failed', '2026-06-01T00:00:00+00:00', {
+        'status': 'failed',
+        'coverage': [{
+            'host': '10.0.0.5',
+            'ports_open': [{'port': 80, 'protocol': 'tcp'}, {'port': 443, 'protocol': 'tcp'}],
+        }],
+    }, {})
+
+    diff = compare_runs(tmp_path, 'earlier', 'failed')
+
+    assert diff['later']['status'] == 'failed'
+    assert diff['ports_opened'] == [{'host': '10.0.0.5', 'port': 443, 'protocol': 'tcp'}]
