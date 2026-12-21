@@ -34,7 +34,9 @@ class RetrievalConstants:
     MATCH_VERSIONLESS_CPE = (
         "The CPE had no version, so this advisory match may be broader than the service that was scanned."
     )
-    REQUEST_TIMEOUT = 5  # seconds; a down advisory host must not stall the scan
+    REQUEST_TIMEOUT = 15  # seconds; NVD is routinely slower than this, a down host must not stall the scan
+    NVD_MAX_ATTEMPTS = 3  # total tries for one NVD query after a transport failure
+    NVD_RETRY_DELAY = 1.0  # seconds; multiplied by the attempt number between tries
     # Public NVD quota is 5 requests per rolling 30 seconds. A key raises it to 50.
     NVD_WINDOW_SECONDS = 30
     NVD_WINDOW_BUDGET = 5

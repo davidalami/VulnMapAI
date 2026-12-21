@@ -1,7 +1,9 @@
 import json
+import time
 
 import pytest
 
+from advising.finding import Finding, HostAdvisories
 from advising.llm import Advisor, LLMClient, LLMRequestError
 from advising.retrieval import (
     AdvisoryLookup,
@@ -660,3 +662,75 @@ def test_evidence_text_names_the_score_and_the_weakness():
 
     assert "CVSS 7.5 high" in text
     assert "CWE-22" in text
+
+
+# --- NVD transport retry --------------------------------------------------------------------------------
+# A single NVD timeout must not zero the lookup: the CPE query is retried a bounded number of
+# times, still paced through the NVD slot waiter.
+
+def _cpe_payload():
+    return {
+        "name": "http", "product": "Apache httpd", "version": "2.4.49",
+        "cpe": "cpe:/a:apache:http_server:2.4.49",
+    }
+
+
+def test_nvd_cpe_query_retries_after_a_transport_failure():
+    attempts = []
+
+    def fetch(url, params, headers):
+        if "nvd.nist.gov" in url and (params or {}).get("cpeName"):
+            attempts.append(params)
+            return None if len(attempts) == 1 else (200, nvd_payload(CVE))
+        if "nvd.nist.gov" in url:
+            return (200, {"vulnerabilities": []})
+        return (404, None)
+
+    result = lookup_advisories(
+        _cpe_payload(), fetch=fetch, sleep=lambda _seconds: None, monotonic=time.monotonic)
+
+    assert [record["id"] for record in result.records] == [CVE]
+    assert len(attempts) == 2
+
+
+def test_nvd_cpe_query_gives_up_after_the_bounded_retries():
+    attempts = []
+
+    def fetch(url, params, headers):
+        if "nvd.nist.gov" in url and (params or {}).get("cpeName"):
+            attempts.append(params)
+            return None
+        if "nvd.nist.gov" in url:
+            return None
+        return (404, None)
+
+    result = lookup_advisories(
+        _cpe_payload(), fetch=fetch, sleep=lambda _seconds: None, monotonic=time.monotonic)
+
+    assert result.records == []
+    assert len(attempts) == RetrievalConstants.NVD_MAX_ATTEMPTS
+
+
+# --- one record per CVE -----------------------------------------------------------------------------------
+# The same CVE returned by NVD and OSV is one advisory, not two. The finding lists its id once,
+# and the per-host store keeps one record (the scored one when sources disagree).
+
+def test_finding_advisory_ids_are_not_duplicated_across_sources():
+    finding = Finding(
+        host="10.0.0.5", port=80,
+        advisories=[{"id": CVE}, {"id": CVE}, {"id": "CVE-2020-0001"}],
+    )
+
+    assert finding.advisory_ids == [CVE, "CVE-2020-0001"]
+
+
+def test_host_advisories_store_one_record_per_cve_preferring_the_scored_one():
+    store = HostAdvisories("10.0.0.5")
+    store.add(80, [{"id": CVE, "source": "osv", "score": {}}])
+    store.add(443, [{"id": CVE, "source": "nvd", "score": {"score": 7.5, "severity": "high"}}])
+
+    records = store.records()
+
+    assert len(records) == 1
+    assert records[0]["ports"] == [80, 443]
+    assert records[0]["score"] == {"score": 7.5, "severity": "high"}
