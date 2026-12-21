@@ -38,6 +38,7 @@ def client(tmp_path):
         "exploits": "unix/http/x [version-confirmed]<br>linux/http/y [service-only]",
     }))
     webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
+    webapp.app.config['OPEN_RUN'] = None
     return webapp.app.test_client()
 
 

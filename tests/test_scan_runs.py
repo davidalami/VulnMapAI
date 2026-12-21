@@ -466,6 +466,67 @@ def test_batch_requires_scope(capsys):
     assert '--scope' in capsys.readouterr().err
 
 
+def test_serve_starts_the_viewer_without_scanning(batch):
+    webapp.app.config['REPORT_FOLDER'] = str(batch['root'])
+    webapp.app.config['OPEN_RUN'] = 'stale'
+    before = sorted(path.name for path in batch['root'].iterdir())
+
+    code = main.run(['--serve'])
+
+    assert code == 0
+    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
+    assert sorted(path.name for path in batch['root'].iterdir()) == before
+    assert ScriptedScanner.created == []
+    assert webapp.app.config['OPEN_RUN'] is None
+
+
+def test_serve_opens_the_named_run(batch):
+    _write_run(batch['root'], 'older', '2026-01-01T00:00:00+00:00', {
+        '10.0.0.1_80.json': {
+            'title': 'older service', 'exploits': [], 'discoveries': '', 'advise': '',
+            'full_discovery_result': {'host': '10.0.0.1', 'port': 80},
+        },
+    })
+    _write_run(batch['root'], 'newer', '2026-06-01T00:00:00+00:00', {
+        '10.0.0.8_22.json': {
+            'title': 'newer service', 'exploits': [], 'discoveries': '', 'advise': '',
+            'full_discovery_result': {'host': '10.0.0.8', 'port': 22},
+        },
+    })
+    webapp.app.config['REPORT_FOLDER'] = str(batch['root'])
+
+    code = main.run(['--serve', 'older'])
+
+    assert code == 0
+    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
+    assert ScriptedScanner.created == []
+    body = webapp.app.test_client().get('/').get_data(as_text=True)
+    assert '/run/older/10.0.0.1_80.json' in body
+    assert '10.0.0.8_22.json' not in body
+    webapp.app.config['OPEN_RUN'] = None
+
+
+def test_serve_unknown_run_exits_without_starting_the_viewer(batch, capsys):
+    webapp.app.config['REPORT_FOLDER'] = str(batch['root'])
+
+    code = main.run(['--serve', 'missing'])
+
+    assert code == 2
+    assert "Scan 'missing' was not found." in capsys.readouterr().out
+    assert batch['started'] == []
+    assert ScriptedScanner.created == []
+
+
+def test_serve_rejects_scan_flags(batch, capsys):
+    with pytest.raises(SystemExit) as caught:
+        main.run(['--serve', '--scope', '10.0.0.0/24'])
+
+    assert caught.value.code == 2
+    assert '--scope' in capsys.readouterr().err
+    assert ScriptedScanner.created == []
+    assert list(batch['root'].iterdir()) == []
+
+
 def test_no_serve_is_rejected_for_interactive_mode(capsys):
     with pytest.raises(SystemExit) as caught:
         main.run(['--interactive', '--scope', '10.0.0.0/24', '--no-serve'])
@@ -698,6 +759,7 @@ def viewer(tmp_path):
     (tmp_path / 'broken').mkdir()
     (tmp_path / 'broken' / 'run.json').write_text('{')
     webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
+    webapp.app.config['OPEN_RUN'] = None
     return webapp.app.test_client()
 
 
@@ -801,3 +863,47 @@ def test_running_run_with_no_services_is_listed(tmp_path):
     assert 'Status: running' in body
     assert 'not yet' in body
     assert 'No services were recorded.' in body
+
+
+def test_index_offers_compare_when_two_runs_exist(viewer):
+    body = viewer.get('/').get_data(as_text=True)
+
+    assert 'href="/compare"' in body
+    assert 'name="left"' in body
+    assert 'name="right"' in body
+
+
+def test_compare_page_reports_change_from_the_earlier_run(viewer):
+    body = viewer.get('/compare/newer/older').get_data(as_text=True)
+
+    assert 'Earlier: older' in body
+    assert 'Later: newer' in body
+    assert '10.0.0.8 22/tcp' in body
+    assert '10.0.0.1 80/tcp' in body
+
+
+def test_compare_rejects_a_missing_run_and_the_same_run_twice(viewer):
+    assert viewer.get('/compare/missing/newer').status_code == 404
+    assert viewer.get('/compare/newer/newer').status_code == 404
+    assert viewer.get('/compare/newer/../older').status_code == 404
+
+
+def test_compare_rejects_a_run_that_is_still_running(tmp_path):
+    _write_run(tmp_path, 'older', '2026-01-01T00:00:00+00:00', {
+        '10.0.0.1_80.json': {
+            'title': 'older service', 'exploits': [], 'discoveries': '', 'advise': '',
+            'full_discovery_result': {'host': '10.0.0.1', 'port': 80},
+        },
+    })
+    _write_run(
+        tmp_path, 'open-run', '2026-06-01T00:00:00+00:00', {},
+        status='running', finish=None,
+    )
+    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
+    webapp.app.config['OPEN_RUN'] = None
+    client = webapp.app.test_client()
+
+    assert client.get('/compare/older/open-run').status_code == 404
+    body = client.get('/compare').get_data(as_text=True)
+    assert 'open-run' not in body
+    assert 'Two saved scans are needed before they can be compared.' in body

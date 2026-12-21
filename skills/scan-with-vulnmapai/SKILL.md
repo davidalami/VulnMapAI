@@ -43,6 +43,8 @@ Start the command in the background. After the run is written the process stays 
 
 Pass `--no-serve` when the user does not want the page. The process then writes the run and exits. Exit 0 means the scan finished. A non-zero exit means it failed.
 
+To reopen a saved run without scanning, run `.venv/bin/python main.py --serve`. Pass the run directory name to open that run: `.venv/bin/python main.py --serve <run-directory>`. `--serve` does not take `--scope` and does not start a scan. Use it when the user asks to read an earlier report. Do not scan again just to reopen yesterday's run.
+
 ## Read the report
 
 Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`). It also records `coverage`, one row per host the scan checked, and `summary`, written from those rows and the stored advisories. A host with no open ports still has a coverage row. Each row records the ports requested, the ports that were open, whether the advisory lookup ran or was skipped and why, and whether ranking used Baseten or the local heuristic. The run directory also holds the nmap XML from the port scan and from the version scan. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`. Read `summary` and `coverage` before treating a run with no service files as a clean result.
@@ -63,5 +65,7 @@ Each service file has these keys:
 The advisory records themselves are in `run.json` under `advisories`, keyed by host, each with the `ports` where it matched. `finding.advisory_ids` may be empty. Say so, and give `advisory_reason` when it is set. Do not fill the gap with vulnerabilities the model mentioned but the lookup did not return.
 
 Tell the user what the coverage rows say. A skipped lookup, a ranking that used the local heuristic, and a host with no open ports are part of the result. Do not infer those from a missing service file or from the log.
+
+The viewer lists earlier runs and can compare two of them at `/compare`. A compare reports ports that opened or closed, versions that changed, advisories that appeared or disappeared, and modules that became version-confirmed or stopped matching.
 
 If the user then names a module path that appears in `finding.candidates` and asks to run it, that is a second invocation with `--authorize-module <path>` repeated for each path they named. That run keeps the ranked candidates and adds `proof_of_concept` only if a session actually opened. Do not add the flag because a rank was high, and do not invent a path or a shell command.
