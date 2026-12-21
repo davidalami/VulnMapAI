@@ -323,6 +323,21 @@ def test_xml_is_not_written_without_a_run_directory(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_extract_port_info_keeps_the_cpe_nmap_reported():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    host = _Host({'tcp': {80: {
+        'state': 'open',
+        'name': 'http',
+        'product': 'Apache httpd',
+        'version': '2.4.49',
+        'cpe': 'cpe:/a:apache:http_server:2.4.49',
+    }}})
+
+    found = scanner.extract_port_info('10.0.0.5', 'tcp', 80, host)
+
+    assert found['cpe'] == 'cpe:/a:apache:http_server:2.4.49'
+
+
 def test_udp_open_filtered_counts_as_open():
     scanner = NetworkScanner(['10.0.0.5'], 1, udp=True)
     host = _Host({'udp': {53: {'state': 'open|filtered', 'name': 'domain'}}})

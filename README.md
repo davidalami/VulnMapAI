@@ -37,7 +37,8 @@ Before the model writes a report, VulnMapAI looks up the service against public 
 The records are stored once per host in `run.json`, under `advisories`, with the ports where each matched. Each service file cites them by id, so the same advisory seen on two ports is stored once rather than copied into both files. A service whose lookup produced nothing records `advisory_reason` instead, so a skipped lookup is distinguishable from one that ran and found nothing.
 
 - **A CVE id already in the scan** (nmap script output) is fetched from OSV, NVD, and GitHub's public advisory API. NVD's CVSS score, vector, and CWE are kept when NVD sent them.
-- **A product and version, with no CVE id,** is sent as one NVD keyword search. Generic service names such as `http` or `ssh` are not searched.
+- **A CPE nmap reported, with no CVE id,** is converted to CPE 2.3 and sent to NVD. A CPE with a version uses `cpeName`. A CPE with no version uses `virtualMatchString`, and the finding says that match may be broader than the scanned service.
+- **A product and version, with no CVE id and no usable CPE,** is sent as one NVD keyword search. Generic service names such as `http` or `ssh` are not searched unless a CPE is present. If the CPE query returns nothing, the keyword search still runs when the banner is searchable.
 - **Vendor advisories** are the reference links those records already carry. The vendor page itself is not downloaded.
 
 NVD allows 5 requests per 30 seconds without a key. Lookups run until that window is full, then wait for it to roll forward. `NVD_API_KEY` raises the quota to 50 per 30 seconds; `GITHUB_TOKEN` raises GitHub's hourly budget. A timeout, a missing token, or a rate limit skips that source and the report is still written. This product uses data from the NVD API but is not endorsed or certified by the NVD.

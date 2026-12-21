@@ -40,7 +40,7 @@ Each scan is a new directory under `report/`. Older directories are kept. `run.j
 
 One JSON file is written per discovered service, named `<host>_<port>.json` for TCP and `<host>_<port>_udp.json` for UDP, and only after its payload is complete. A host outside `--scope` is not written.
 
-The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_discovery_result`. The `finding` is the record: an `identity` (host, port, protocol, product, version, script output), `candidates` (`path`, `version_confirmed`, `relevance`, best first), `advisory_ids` naming records in `run.json`, `advisory_reason` when the lookup produced nothing, a `status` of `ranked`, `version-confirmed`, or `executed`, and `proof_of_concept`, which is null unless an authorized module returned a session. The ranked candidates are kept whether or not execution was authorized. A high rank does not authorize execution.
+The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_discovery_result`. The `finding` is the record: an `identity` (host, port, protocol, product, version, script output, and the CPE nmap reported), `candidates` (`path`, `version_confirmed`, `relevance`, best first), `advisory_ids` naming records in `run.json`, `advisory_reason` when the lookup produced nothing, `advisory_match` when a version-less CPE match may be broader than the service, a `status` of `ranked`, `version-confirmed`, or `executed`, and `proof_of_concept`, which is null unless an authorized module returned a session. The ranked candidates are kept whether or not execution was authorized. A high rank does not authorize execution. With no CVE id, lookup uses the CPE first and falls back to a keyword search.
 
 ## Interactive assessment
 

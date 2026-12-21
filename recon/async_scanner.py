@@ -248,8 +248,8 @@ class NetworkScanner:
         port_info = {'host': scanned_host, 'protocol': protocol_type, 'port': port_number}
         if not self._port_is_open(protocol_type, protocol_data['state']):
             return None
-        for key in ['name', 'product', 'version', 'script']:
-            if key in protocol_data:
+        for key in ['name', 'product', 'version', 'script', 'cpe']:
+            if key in protocol_data and protocol_data[key]:
                 port_info[key] = protocol_data[key]
 
         return port_info
