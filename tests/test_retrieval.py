@@ -445,6 +445,12 @@ def test_an_nmap_cpe_uri_becomes_cpe_23():
         "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"
     )
     assert cpe23("not-a-cpe") is None
+    assert cpe23("cpe:/a:nsclient:nsclient%2b%2b:0.5.2") == (
+        "cpe:2.3:a:nsclient:nsclient\\+\\+:0.5.2:*:*:*:*:*:*:*"
+    )
+    assert cpe23("cpe:/a:vendor:prod%3auct:1.0") == (
+        "cpe:2.3:a:vendor:prod\\:uct:1.0:*:*:*:*:*:*:*"
+    )
 
 
 def test_a_versioned_cpe_is_queried_by_cpe_name():
@@ -454,6 +460,7 @@ def test_a_versioned_cpe_is_queried_by_cpe_name():
         calls.append(params or {})
         if "nvd.nist.gov" in url:
             assert params["cpeName"] == "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"
+            assert "isVulnerable" in params
             assert "keywordSearch" not in params
             return 200, nvd_payload(CVE)
         return 404, None

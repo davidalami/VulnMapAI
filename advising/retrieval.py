@@ -417,7 +417,6 @@ def cpe23(raw) -> Optional[str]:
     text = _cpe_choice(raw)
     if not text:
         return None
-    text = unquote(text)
     if text.startswith("cpe:2.3:"):
         fields = text.split(":")
         if len(fields) < 5:
@@ -427,7 +426,8 @@ def cpe23(raw) -> Optional[str]:
             fields.append("*")
         return _usable_cpe23(fields)
     if text.startswith("cpe:/"):
-        fields = text[5:].split(":")
+        # Split before decoding. An encoded colon is part of a component, not a separator.
+        fields = [_fs_component(field) for field in text[5:].split(":")]
         if len(fields) < 3:
             return None
         padded = fields[:7]
@@ -436,6 +436,26 @@ def cpe23(raw) -> Optional[str]:
         converted = ["cpe", "2.3"] + [field if field else "*" for field in padded] + ["*", "*", "*", "*"]
         return _usable_cpe23(converted)
     return None
+
+
+def _fs_component(field: str) -> str:
+    """
+    Decodes one CPE URI component and escapes it for the formatted-string binding.
+
+    Args:
+        field (str): One URI component, possibly percent-encoded.
+
+    Returns:
+        str: The component as CPE 2.3 formatted text.
+    """
+    decoded = unquote(field)
+    escaped = []
+    for char in decoded:
+        if char.isalnum() or char in "._-":
+            escaped.append(char)
+        else:
+            escaped.append("\\" + char)
+    return "".join(escaped)
 
 
 def cpe_product(raw) -> str:
@@ -548,12 +568,15 @@ def _nvd_cpe(cpe: str, exact: bool, fetch: Fetch, sleep, monotonic) -> List[Dict
     if _source_disabled("nvd"):
         return []
     _await_nvd_slot(sleep, monotonic)
-    param = "cpeName" if exact else "virtualMatchString"
-    result = fetch(
-        NVD_URL,
-        {param: cpe, "resultsPerPage": RetrievalConstants.KEYWORD_RESULTS},
-        _nvd_headers(),
-    )
+    params = {"resultsPerPage": RetrievalConstants.KEYWORD_RESULTS}
+    if exact:
+        # cpeName also returns CVEs where this CPE is only a prerequisite. isVulnerable
+        # keeps the CVEs for which the scanned CPE is itself vulnerable.
+        params["cpeName"] = cpe
+        params["isVulnerable"] = ""
+    else:
+        params["virtualMatchString"] = cpe
+    result = fetch(NVD_URL, params, _nvd_headers())
     records = _accept("nvd", key, result, lambda body: _parse_nvd(body))
     for record in records:
         id_key = ("nvd", record["id"])
