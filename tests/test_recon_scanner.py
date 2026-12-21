@@ -292,6 +292,55 @@ def test_pass_two_scans_only_the_open_ports(tmp_path, monkeypatch):
     assert (tmp_path / 'nmap-pass2-tcp-10.0.0.5.xml').is_file()
 
 
+def test_pass_two_retries_once_when_every_port_is_tcpwrapped(monkeypatch):
+    # A pass two where every port comes back tcpwrapped is a probe failure, not a fingerprint:
+    # the same ports identified by a direct nmap run seconds later. Retry the version scan
+    # once before believing it.
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    wrapped = _FakeScan({'10.0.0.5': _tcp_host({
+        21: {'state': 'open', 'name': 'tcpwrapped'},
+        80: {'state': 'open', 'name': 'tcpwrapped'},
+    })})
+    identified = _FakeScan({'10.0.0.5': _tcp_host({
+        21: {'state': 'open', 'name': 'ftp', 'product': 'FileZilla ftpd'},
+        80: {'state': 'open', 'name': 'http', 'product': 'Microsoft IIS httpd', 'version': '10.0'},
+    })})
+    scans = [wrapped, identified]
+    calls = []
+
+    def fake_scan(hosts, ports, arguments):
+        calls.append((hosts, ports, arguments))
+        return scans.pop(0)
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    found = scanner._pass_two_host('10.0.0.5', [21, 80], 'tcp', ipv6=False)
+
+    assert len(calls) == 2
+    assert {item['name'] for item in found} == {'ftp', 'http'}
+
+
+def test_pass_two_tcpwrapped_port_keeps_the_pass_one_service_name(monkeypatch):
+    # When the retry is also wrapped, tcpwrapped is no identity at all: the service name
+    # pass one reported from the port table is more useful downstream than the probe failure.
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    scan = _FakeScan({'10.0.0.5': _tcp_host({21: {'state': 'open', 'name': 'tcpwrapped'}})})
+
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    found = scanner._pass_two_host(
+        '10.0.0.5', [21], 'tcp', ipv6=False,
+        pass_one_records=[{'host': '10.0.0.5', 'port': 21, 'protocol': 'tcp', 'name': 'ftp'}],
+    )
+
+    assert len(scan.calls) == 2
+    assert found[0]['name'] == 'ftp'
+
+
 def test_pass_two_keeps_a_port_the_version_scan_omitted(monkeypatch):
     scanner = NetworkScanner(['10.0.0.5'], 5)
     scan = _FakeScan({'10.0.0.5': _tcp_host({})})

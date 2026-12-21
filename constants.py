@@ -96,6 +96,8 @@ class AttackModeConstants:
     SCAN_STARTED = "Scanning {host} for the {count} most common ports..."
     SCAN_EMPTY = "No open ports were found on {host}."
     SCAN_FOUND = "Found {count} open port(s) on {host}."
+    TCPWRAPPED_WARNING = ("Warning: version detection returned tcpwrapped for every open port on "
+                          "{host}; service names are unverified.")
     SUGGEST_UNKNOWN_SERVICE = "No discovery data for {host}:{port}; scan that host first."
     SERVICE_PROTOCOL_AMBIGUOUS = ("{host}:{port} was found on both TCP and UDP; name the protocol.")
     SUGGEST_NONE = "No candidate modules matched the discovered service on {host}:{port}."
@@ -170,6 +172,9 @@ class ScannerConstants:
     TCP_SCAN = "-sT"
     UDP_SCAN = "-sU"
     DISCOVERY_SCRIPTS = "--script=discovery"
+    # nmap's name for a port whose version probes were all answered with a reset. It is a
+    # probe failure, not a service identity.
+    UNIDENTIFIED_SERVICE = "tcpwrapped"
     IPV6_FLAG = "-6"
     PASS1_XML = "nmap-pass1-{protocol}-{target}-{start}-{end}.xml"
     PASS2_XML = "nmap-pass2-{protocol}-{host}.xml"

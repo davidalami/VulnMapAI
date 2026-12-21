@@ -551,7 +551,26 @@ class NetworkScanner:
             grouped.setdefault(str(host), set()).add(int(port))
         return {host: sorted(ports) for host, ports in grouped.items()}
 
-    def _pass_two_host(self, host: str, ports: List[int], protocol: str, ipv6: bool) -> List[Dict]:
+    @staticmethod
+    def _is_unidentified(record: Dict) -> bool:
+        """
+        Reports whether a pass-two record carries no service identity.
+
+        nmap names a port `tcpwrapped` when every version probe was answered with a reset.
+        That is a probe failure, not a service: the same ports identify normally seconds
+        later, so an all-tcpwrapped pass two is retried once and otherwise falls back to
+        the service name pass one reported.
+
+        Args:
+            record (dict): One extracted port record.
+
+        Returns:
+            bool: True when the record is tcpwrapped with no product.
+        """
+        return record.get('name') == ScannerConstants.UNIDENTIFIED_SERVICE and not record.get('product')
+
+    def _pass_two_host(self, host: str, ports: List[int], protocol: str, ipv6: bool,
+                       pass_one_records=None) -> List[Dict]:
         """
         Pass two: version detection and discovery scripts on one host's open ports.
 
@@ -560,6 +579,8 @@ class NetworkScanner:
             ports (list): Open ports on that host.
             protocol (str): `tcp` or `udp`.
             ipv6 (bool): Whether to pass `-6`.
+            pass_one_records (list): Pass-one records for this host, used only to name a
+                port pass two still returns as tcpwrapped after its one retry.
 
         Returns:
             list: Service records from the version scan. A pass-one port that pass two omitted is
@@ -579,11 +600,31 @@ class NetworkScanner:
         self._save_xml(filename, port_scanner)
 
         found = self._open_ports_from_scan(port_scanner, protocol)
+        if found and all(self._is_unidentified(item) for item in found):
+            self.logger.warning(
+                f'Pass two for {host} returned tcpwrapped for every port; retrying version detection once.')
+            retry_scanner = self._scan_nmap(host, port_list, arguments)
+            self._save_xml(filename, retry_scanner)
+            retry_found = self._open_ports_from_scan(retry_scanner, protocol)
+            if any(not self._is_unidentified(item) for item in retry_found):
+                found = retry_found
         seen = {(item['host'], item['port'], item['protocol']) for item in found}
         for port in ports:
             key = (host, port, protocol)
             if key not in seen:
                 found.append({'host': host, 'protocol': protocol, 'port': port})
+        if pass_one_records:
+            prior = {
+                (item.get('port'), item.get('protocol') or protocol): item
+                for item in pass_one_records if item.get('host') == host
+            }
+            for item in found:
+                if not self._is_unidentified(item):
+                    continue
+                prior_record = prior.get((item.get('port'), item.get('protocol')))
+                prior_name = prior_record.get('name') if prior_record else None
+                if prior_name and prior_name != ScannerConstants.UNIDENTIFIED_SERVICE:
+                    item['name'] = prior_name
         return found
 
     def checks_for_service(self, service: str, port: int) -> List[str]:
@@ -756,7 +797,8 @@ class NetworkScanner:
                     failure = pass_failure
                 for host, ports in self._ports_by_host(open_ports).items():
                     try:
-                        discovered = self._pass_two_host(host, ports, protocol, ipv6)
+                        discovered = self._pass_two_host(
+                            host, ports, protocol, ipv6, pass_one_records=open_ports)
                     except Exception as error:
                         raise ScanFailed(
                             'The scan did not finish; version detection failed for {}.'.format(host)
