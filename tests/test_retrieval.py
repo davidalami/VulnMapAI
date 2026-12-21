@@ -6,6 +6,7 @@ from advising.llm import Advisor, LLMClient, LLMRequestError
 from advising.retrieval import (
     AdvisoryLookup,
     clear_retrieval_state,
+    cpe23,
     extract_cve_ids,
     format_evidence,
     lookup_advisories,
@@ -370,6 +371,7 @@ def test_prepare_report_gives_the_same_records_to_both_prompts_and_the_run(monke
     assert report["finding"]["identity"] == {
         "host": "10.0.0.1", "port": 80, "protocol": "tcp",
         "product": "Apache httpd", "version": "2.4.49", "service": "http", "script": {"http-vuln": CVE},
+        "cpe": "",
     }
     assert report["finding"]["advisory_ids"] == [CVE]
     assert report["finding"]["status"] == "ranked"
@@ -433,6 +435,124 @@ def test_a_skipped_lookup_reports_the_reason_without_a_request():
         lookup = lookup_advisories(payload, fetch=fetch)
         assert lookup.records == []
         assert lookup.reason == expected
+
+
+def test_an_nmap_cpe_uri_becomes_cpe_23():
+    assert cpe23("cpe:/a:apache:http_server:2.4.49") == (
+        "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"
+    )
+    assert cpe23("cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*") == (
+        "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"
+    )
+    assert cpe23("not-a-cpe") is None
+    assert cpe23("cpe:/a:nsclient:nsclient%2b%2b:0.5.2") == (
+        "cpe:2.3:a:nsclient:nsclient\\+\\+:0.5.2:*:*:*:*:*:*:*"
+    )
+    assert cpe23("cpe:/a:vendor:prod%3auct:1.0") == (
+        "cpe:2.3:a:vendor:prod\\:uct:1.0:*:*:*:*:*:*:*"
+    )
+
+
+def test_a_versioned_cpe_is_queried_by_cpe_name():
+    calls = []
+
+    def fetch(url, params, headers):
+        calls.append(params or {})
+        if "nvd.nist.gov" in url:
+            assert params["cpeName"] == "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"
+            assert "isVulnerable" in params
+            assert "keywordSearch" not in params
+            return 200, nvd_payload(CVE)
+        return 404, None
+
+    lookup = lookup_advisories({
+        "name": "http",
+        "product": "Apache httpd",
+        "version": "2.4.49",
+        "cpe": "cpe:/a:apache:http_server:2.4.49",
+    }, fetch=fetch)
+
+    assert [record["id"] for record in lookup.records] == [CVE]
+    assert lookup.match == ""
+    assert all("keywordSearch" not in call for call in calls)
+
+
+def test_a_versionless_cpe_uses_a_virtual_match_and_says_so():
+    def fetch(url, params, headers):
+        if "nvd.nist.gov" in url:
+            assert params["virtualMatchString"] == "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"
+            assert "cpeName" not in params
+            return 200, nvd_payload(CVE)
+        return 404, None
+
+    lookup = lookup_advisories({
+        "name": "http",
+        "cpe": "cpe:/a:apache:http_server",
+    }, fetch=fetch)
+
+    assert [record["id"] for record in lookup.records] == [CVE]
+    assert lookup.match == RetrievalConstants.MATCH_VERSIONLESS_CPE
+    assert lookup.reason == ""
+
+
+def test_a_cpe_miss_falls_back_to_keyword_search():
+    calls = []
+
+    def fetch(url, params, headers):
+        calls.append(params or {})
+        if "nvd.nist.gov" in url and "cpeName" in (params or {}):
+            return 200, {"vulnerabilities": []}
+        if "nvd.nist.gov" in url:
+            assert params["keywordSearch"] == "Apache httpd 2.4.49"
+            return 200, nvd_payload(CVE, "Apache HTTP Server 2.4.49 path traversal")
+        return 404, None
+
+    lookup = lookup_advisories({
+        "product": "Apache httpd",
+        "version": "2.4.49",
+        "cpe": "cpe:/a:apache:http_server:2.4.49",
+    }, fetch=fetch)
+
+    assert [record["id"] for record in lookup.records] == [CVE]
+    assert any("cpeName" in call for call in calls)
+    assert any(call.get("keywordSearch") == "Apache httpd 2.4.49" for call in calls)
+
+
+def test_a_generic_name_with_a_cpe_is_looked_up():
+    def fetch(url, params, headers):
+        if "nvd.nist.gov" in url:
+            assert "cpeName" in params
+            return 200, nvd_payload(CVE)
+        return 404, None
+
+    lookup = lookup_advisories({
+        "name": "http",
+        "version": "2.4.49",
+        "cpe": "cpe:/a:apache:http_server:2.4.49",
+    }, fetch=fetch)
+
+    assert [record["id"] for record in lookup.records] == [CVE]
+
+
+def test_a_cve_id_still_skips_cpe_and_keyword_search():
+    calls = []
+
+    def fetch(url, params, headers):
+        calls.append(params or {})
+        if "nvd.nist.gov" in url:
+            return 200, nvd_payload(params["cveId"])
+        return 404, None
+
+    lookup_advisories({
+        "script": CVE,
+        "cpe": "cpe:/a:apache:http_server:2.4.49",
+        "product": "Apache httpd",
+        "version": "2.4.49",
+    }, fetch=fetch)
+
+    assert all("cpeName" not in call and "virtualMatchString" not in call and "keywordSearch" not in call
+               for call in calls)
+    assert any(call.get("cveId") == CVE for call in calls)
 
 
 def test_a_lookup_that_ran_and_found_nothing_says_so():

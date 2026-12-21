@@ -53,7 +53,7 @@ class AssessmentState:
         return recorded
 
     def record_advisories(self, host: str, port: int, records: List[dict], reason: str = "",
-                          protocol: str = "tcp") -> None:
+                          protocol: str = "tcp", match: str = "") -> None:
         """
         Records the advisories retrieved for one finding, or why there are none.
 
@@ -69,6 +69,7 @@ class AssessmentState:
             return
         finding.advisories = list(records or [])
         finding.advisory_reason = "" if finding.advisories else reason
+        finding.advisory_match = match or ""
 
     def record_candidates(self, host: str, port: int, candidates: List[dict], protocol: str = "tcp") -> None:
         """

@@ -65,6 +65,9 @@
                     <p class="grey-text">{{ finding.advisory_reason }}</p>
                 {% endif %}
             {% endfor %}
+            {% if finding.advisory_match %}
+                <p class="grey-text">{{ finding.advisory_match }}</p>
+            {% endif %}
             <p class="grey-text">{{ nvd_notice }}</p>
         </div>
 

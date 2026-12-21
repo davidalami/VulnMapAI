@@ -31,6 +31,9 @@ class RetrievalConstants:
     REASON_SOURCE_LIMITED = "The advisory source was rate limited, so the lookup was skipped."
     REASON_FAILED = "The advisory lookup failed; the report was still written."
     REASON_NONE_FOUND = "The advisory lookup returned no matching record."
+    MATCH_VERSIONLESS_CPE = (
+        "The CPE had no version, so this advisory match may be broader than the service that was scanned."
+    )
     REQUEST_TIMEOUT = 5  # seconds; a down advisory host must not stall the scan
     # Public NVD quota is 5 requests per rolling 30 seconds. A key raises it to 50.
     NVD_WINDOW_SECONDS = 30

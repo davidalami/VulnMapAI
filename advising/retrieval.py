@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import httpx
 
@@ -97,9 +97,10 @@ class AdvisoryLookup:
             records were retrieved.
     """
 
-    def __init__(self, records: List[Dict[str, Any]], reason: str = ""):
+    def __init__(self, records: List[Dict[str, Any]], reason: str = "", match: str = ""):
         self.records = records
         self.reason = "" if records else reason
+        self.match = match or ""
 
 
 def lookup_advisories(payload, fetch: Fetch = None, sleep: Callable[[float], None] = None,
@@ -220,6 +221,7 @@ def _lookup(payload, fetch: Fetch, sleep, monotonic) -> AdvisoryLookup:
     discovery = _as_discovery(payload)
     cve_ids = extract_cve_ids(discovery)
     records: List[Dict[str, Any]] = []
+    match_note = ""
 
     if cve_ids:
         for cve_id in cve_ids:
@@ -229,30 +231,73 @@ def _lookup(payload, fetch: Fetch, sleep, monotonic) -> AdvisoryLookup:
             if len(records) >= RetrievalConstants.MAX_RECORDS:
                 break
     else:
-        skipped = _skip_reason(discovery)
-        if skipped:
-            logger.info(f"No advisory lookup for this service: {skipped}")
-            return AdvisoryLookup([], skipped)
-
-        query, product = _keyword_query(discovery)
-        if _source_disabled("nvd"):
-            # The keyword route has no other source, so a limited NVD means no lookup at all.
-            return AdvisoryLookup([], RetrievalConstants.REASON_SOURCE_LIMITED)
-        keyword_hits = _nvd_keyword(query, product, fetch, sleep, monotonic)
-        for hit in keyword_hits:
-            _extend(records, [hit])
-            _extend(records, _osv(hit["id"], fetch))
-            _extend(records, _ghsa(hit["id"], fetch))
-            if len(records) >= RetrievalConstants.MAX_RECORDS:
-                break
+        match_note = ""
+        cpe = cpe23(discovery.get("cpe"))
+        if cpe:
+            if _source_disabled("nvd"):
+                return AdvisoryLookup([], RetrievalConstants.REASON_SOURCE_LIMITED)
+            versionless = not _cpe_has_version(cpe)
+            query_cpe = cpe if not versionless else _cpe_with_version(cpe, "*")
+            cpe_hits = _nvd_cpe(query_cpe, exact=not versionless, fetch=fetch, sleep=sleep, monotonic=monotonic)
+            if cpe_hits:
+                if versionless:
+                    match_note = RetrievalConstants.MATCH_VERSIONLESS_CPE
+                _extend_hits(records, cpe_hits, fetch)
+            elif not _skip_reason(discovery):
+                _extend_hits(records, _keyword_hits(discovery, fetch, sleep, monotonic), fetch)
+            elif _source_disabled("nvd"):
+                return AdvisoryLookup([], RetrievalConstants.REASON_SOURCE_LIMITED)
+        else:
+            skipped = _skip_reason(discovery)
+            if skipped:
+                logger.info(f"No advisory lookup for this service: {skipped}")
+                return AdvisoryLookup([], skipped)
+            if _source_disabled("nvd"):
+                # The keyword route has no other source, so a limited NVD means no lookup at all.
+                return AdvisoryLookup([], RetrievalConstants.REASON_SOURCE_LIMITED)
+            _extend_hits(records, _keyword_hits(discovery, fetch, sleep, monotonic), fetch)
 
     records = sanitize_evidence(records)
     logger.info(f"Retrieved {len(records)} authoritative record(s).")
     if records:
-        return AdvisoryLookup(records)
+        return AdvisoryLookup(records, match=match_note if not cve_ids else "")
     if _source_disabled("nvd") or _source_disabled("ghsa"):
         return AdvisoryLookup([], RetrievalConstants.REASON_SOURCE_LIMITED)
     return AdvisoryLookup([], RetrievalConstants.REASON_NONE_FOUND)
+
+
+def _extend_hits(records, hits, fetch):
+    """
+    Adds NVD hits and the OSV and GHSA records for the same CVE ids.
+
+    Args:
+        records (list): Records collected so far.
+        hits (list): NVD records from a CPE or keyword query.
+        fetch: HTTP GET used for the follow-up sources.
+    """
+    for hit in hits:
+        _extend(records, [hit])
+        _extend(records, _osv(hit["id"], fetch))
+        _extend(records, _ghsa(hit["id"], fetch))
+        if len(records) >= RetrievalConstants.MAX_RECORDS:
+            break
+
+
+def _keyword_hits(discovery, fetch, sleep, monotonic):
+    """
+    Runs the product and version keyword search.
+
+    Args:
+        discovery (dict): The discovery payload.
+        fetch: HTTP GET.
+        sleep: Sleep function.
+        monotonic: Clock.
+
+    Returns:
+        list: NVD records that mention the product.
+    """
+    query, product = _keyword_query(discovery)
+    return _nvd_keyword(query, product, fetch, sleep, monotonic)
 
 
 def _extend(records: List[Dict[str, Any]], more: List[Dict[str, Any]]):
@@ -294,7 +339,7 @@ def _skip_reason(discovery: Dict[str, Any]) -> str:
     Returns:
         str: One of the RetrievalConstants reasons, or '' when a lookup should run.
     """
-    product = _field(discovery, "product") or _field(discovery, "name")
+    product = _banner_name(discovery)
     version = _field(discovery, "version")
     if not product or not version:
         return RetrievalConstants.REASON_NO_PRODUCT
@@ -315,10 +360,26 @@ def _keyword_query(discovery: Dict[str, Any]) -> Tuple[str, str]:
     Returns:
         tuple: (query, product). The caller has already ruled out a skipped lookup.
     """
-    product = _field(discovery, "product") or _field(discovery, "name")
+    product = _banner_name(discovery)
     version = _field(discovery, "version")
     product = product[:80]
     return f"{product} {version[:40]}", product
+
+
+def _banner_name(discovery: Dict[str, Any]) -> str:
+    """
+    Returns the product name, or the service name when no product was reported.
+
+    Interactive lookup reads a finding identity, which stores the nmap service name as
+    `service` rather than `name`.
+
+    Args:
+        discovery (dict): A discovery payload or a finding identity.
+
+    Returns:
+        str: The name to search or to treat as generic.
+    """
+    return _field(discovery, "product") or _field(discovery, "name") or _field(discovery, "service")
 
 
 def _field(discovery: Dict[str, Any], key: str) -> str:
@@ -338,6 +399,190 @@ def _nvd_by_id(cve_id: str, fetch: Fetch, sleep, monotonic) -> List[Dict[str, An
     _await_nvd_slot(sleep, monotonic)
     result = fetch(NVD_URL, {"cveId": cve_id}, _nvd_headers())
     return _accept("nvd", key, result, lambda body: _parse_nvd(body))
+
+
+def cpe23(raw) -> Optional[str]:
+    """
+    Converts an nmap CPE to the CPE 2.3 form NVD accepts.
+
+    nmap writes the URI form, `cpe:/a:vendor:product:version`. A string that is already
+    CPE 2.3 is kept. Anything else is ignored.
+
+    Args:
+        raw: A CPE string, a list of CPE strings, or None.
+
+    Returns:
+        str: A 13-field CPE 2.3 name, or None when the value is not a usable CPE.
+    """
+    text = _cpe_choice(raw)
+    if not text:
+        return None
+    if text.startswith("cpe:2.3:"):
+        fields = text.split(":")
+        if len(fields) < 5:
+            return None
+        fields = fields[:13]
+        while len(fields) < 13:
+            fields.append("*")
+        return _usable_cpe23(fields)
+    if text.startswith("cpe:/"):
+        # Split before decoding. An encoded colon is part of a component, not a separator.
+        fields = [_fs_component(field) for field in text[5:].split(":")]
+        if len(fields) < 3:
+            return None
+        padded = fields[:7]
+        while len(padded) < 7:
+            padded.append("*")
+        converted = ["cpe", "2.3"] + [field if field else "*" for field in padded] + ["*", "*", "*", "*"]
+        return _usable_cpe23(converted)
+    return None
+
+
+def _fs_component(field: str) -> str:
+    """
+    Decodes one CPE URI component and escapes it for the formatted-string binding.
+
+    Args:
+        field (str): One URI component, possibly percent-encoded.
+
+    Returns:
+        str: The component as CPE 2.3 formatted text.
+    """
+    decoded = unquote(field)
+    escaped = []
+    for char in decoded:
+        if char.isalnum() or char in "._-":
+            escaped.append(char)
+        else:
+            escaped.append("\\" + char)
+    return "".join(escaped)
+
+
+def cpe_product(raw) -> str:
+    """
+    Returns the product component of a CPE.
+
+    Args:
+        raw: A CPE string, a list, or None.
+
+    Returns:
+        str: The product token, or '' when the CPE is unusable.
+    """
+    converted = cpe23(raw)
+    if not converted:
+        return ""
+    return converted.split(":")[4]
+
+
+def _cpe_choice(raw) -> str:
+    """
+    Picks one CPE from the value nmap or a finding stored.
+
+    Args:
+        raw: A string, a list of strings, or None.
+
+    Returns:
+        str: The chosen CPE, or ''.
+    """
+    if isinstance(raw, list):
+        chosen = ""
+        for item in raw:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            if ":a:" in text or text.startswith("cpe:/a:"):
+                return text
+            if not chosen:
+                chosen = text
+        return chosen
+    return str(raw or "").strip()
+
+
+def _usable_cpe23(fields) -> Optional[str]:
+    """
+    Accepts a CPE whose part, vendor, and product are present.
+
+    Args:
+        fields (list): CPE 2.3 fields.
+
+    Returns:
+        str: The joined CPE, or None when it cannot be queried.
+    """
+    if len(fields) != 13 or fields[0] != "cpe" or fields[1] != "2.3":
+        return None
+    if fields[2] not in ("a", "o", "h"):
+        return None
+    if not fields[3] or fields[3] == "*" or not fields[4] or fields[4] == "*":
+        return None
+    return ":".join(fields)
+
+
+def _cpe_has_version(cpe: str) -> bool:
+    """
+    Reports whether a CPE 2.3 name has a version NVD can match exactly.
+
+    Args:
+        cpe (str): A CPE 2.3 name.
+
+    Returns:
+        bool: True when the version field is a real version.
+    """
+    version = cpe.split(":")[5]
+    return version not in ("", "*", "-")
+
+
+def _cpe_with_version(cpe: str, version: str) -> str:
+    """
+    Replaces the version field of a CPE 2.3 name.
+
+    Args:
+        cpe (str): A CPE 2.3 name.
+        version (str): The version field to store.
+
+    Returns:
+        str: The CPE with that version.
+    """
+    fields = cpe.split(":")
+    fields[5] = version
+    return ":".join(fields)
+
+
+def _nvd_cpe(cpe: str, exact: bool, fetch: Fetch, sleep, monotonic) -> List[Dict[str, Any]]:
+    """
+    Queries NVD for CVEs that match one CPE.
+
+    Args:
+        cpe (str): A CPE 2.3 name.
+        exact (bool): True to use `cpeName`, False to use `virtualMatchString`.
+        fetch: HTTP GET.
+        sleep: Sleep function.
+        monotonic: Clock.
+
+    Returns:
+        list: NVD records for that CPE.
+    """
+    key = ("nvd-cpe", cpe, exact)
+    cached = _cached(key)
+    if cached is not None:
+        return cached
+    if _source_disabled("nvd"):
+        return []
+    _await_nvd_slot(sleep, monotonic)
+    params = {"resultsPerPage": RetrievalConstants.KEYWORD_RESULTS}
+    if exact:
+        # cpeName also returns CVEs where this CPE is only a prerequisite. isVulnerable
+        # keeps the CVEs for which the scanned CPE is itself vulnerable.
+        params["cpeName"] = cpe
+        params["isVulnerable"] = ""
+    else:
+        params["virtualMatchString"] = cpe
+    result = fetch(NVD_URL, params, _nvd_headers())
+    records = _accept("nvd", key, result, lambda body: _parse_nvd(body))
+    for record in records:
+        id_key = ("nvd", record["id"])
+        if _cached(id_key) is None:
+            _store(id_key, [record])
+    return records
 
 
 def _nvd_keyword(query: str, product: str, fetch: Fetch, sleep, monotonic) -> List[Dict[str, Any]]:

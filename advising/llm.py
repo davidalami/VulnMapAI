@@ -248,6 +248,7 @@ class Advisor(LLMClient):
         finding = self.finding or self._finding_from_discovery()
         finding.advisories = list(lookup.records)
         finding.advisory_reason = "" if lookup.records else lookup.reason
+        finding.advisory_match = lookup.match
         self.advisories = HostAdvisories(finding.host)
         self.advisories.add(finding.port, lookup.records)
 

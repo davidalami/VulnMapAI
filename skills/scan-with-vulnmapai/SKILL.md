@@ -56,13 +56,13 @@ Each service file has these keys:
 | Key | What to tell the user |
 |---|---|
 | `title` | Product and version. |
-| `finding` | The record for this service. `identity` is host, port, protocol, product, version, and nmap script output. `candidates` is the ranked module list, best first, each with `path`, `version_confirmed`, and `relevance`. `advisory_ids` names records stored in `run.json`. `advisory_reason` says why a lookup produced nothing. `status` is `ranked`, `version-confirmed`, or `executed`. `proof_of_concept` is null unless an authorized module returned a session. |
+| `finding` | The record for this service. `identity` is host, port, protocol, product, version, nmap script output, and the CPE nmap reported. `candidates` is the ranked module list, best first, each with `path`, `version_confirmed`, and `relevance`. `advisory_ids` names records stored in `run.json`. `advisory_reason` says why a lookup produced nothing. `advisory_match` says when a version-less CPE match may be broader than the service. `status` is `ranked`, `version-confirmed`, or `executed`. `proof_of_concept` is null unless an authorized module returned a session. |
 | `discoveries`, `advise` | Model prose. Name a vulnerability only when its id appears in `finding.advisory_ids` and `run.json` has the record, and put that record's URL next to the id. |
 | `full_discovery_result` | The nmap result for this service, including host and port. |
 
 `version_confirmed` means the discovered version text appears in the module. It is not permission to run it.
 
-The advisory records themselves are in `run.json` under `advisories`, keyed by host, each with the `ports` where it matched. `finding.advisory_ids` may be empty. Say so, and give `advisory_reason` when it is set. Do not fill the gap with vulnerabilities the model mentioned but the lookup did not return.
+The advisory records themselves are in `run.json` under `advisories`, keyed by host, each with the `ports` where it matched. `finding.advisory_ids` may be empty. Say so, and give `advisory_reason` when it is set. If `advisory_match` is set, say that the CPE had no version and the match may be broader than this service. Do not fill the gap with vulnerabilities the model mentioned but the lookup did not return. With no CVE id, the lookup uses the CPE first and falls back to a keyword search.
 
 Tell the user what the coverage rows say. A skipped lookup, a ranking that used the local heuristic, and a host with no open ports are part of the result. Do not infer those from a missing service file or from the log.
 

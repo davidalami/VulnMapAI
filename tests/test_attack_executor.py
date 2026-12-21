@@ -44,11 +44,11 @@ class FakeExploitManager:
         self.calls = []
         self.find_calls = []
 
-    def find_candidate_modules(self, service, version):
+    def find_candidate_modules(self, service, version, cpe=""):
         self.find_calls.append((service, version))
         return self.candidates
 
-    def exploit_target(self, target, product, version, authorized_modules=None):
+    def exploit_target(self, target, product, version, authorized_modules=None, cpe=""):
         self.calls.append({'target': dict(target), 'product': product, 'version': version,
                            'authorized_modules': list(authorized_modules or [])})
         return ExploitOutcome(candidates=list(self.candidates), runs=list(self.runs))
@@ -57,9 +57,10 @@ class FakeExploitManager:
 class FakeAdvisoryLookup:
     """Returns a scripted lookup without touching the network."""
 
-    def __init__(self, records=None, reason=RetrievalConstants.REASON_NONE_FOUND):
+    def __init__(self, records=None, reason=RetrievalConstants.REASON_NONE_FOUND, match=""):
         self.records = list(records or [])
         self.reason = '' if self.records else reason
+        self.match = match or ""
         self.calls = []
 
     def __call__(self, identity):

@@ -96,7 +96,7 @@ class RecordingExploitManager:
     def __init__(self):
         pass
 
-    def exploit_target(self, target, product, version, authorized_modules=None):
+    def exploit_target(self, target, product, version, authorized_modules=None, cpe=""):
         RecordingExploitManager.seen.append((target, product, version, authorized_modules))
         return ExploitOutcome(
             candidates=[ExploitCandidate(path='unix/http/example', name='example',
@@ -286,7 +286,7 @@ def test_scan_writes_one_file_per_host_and_port_and_keeps_older_runs(batch):
     assert saved['full_discovery_result']['port'] == 80
     assert saved['finding']['identity'] == {
         'host': '10.0.0.5', 'port': 80, 'protocol': 'tcp',
-        'product': 'Apache', 'version': '2.4.49', 'service': 'http', 'script': {},
+        'product': 'Apache', 'version': '2.4.49', 'service': 'http', 'script': {}, 'cpe': '',
     }
     assert saved['finding']['candidates'] == [
         {'path': 'unix/http/example', 'version_confirmed': False, 'relevance': 3},

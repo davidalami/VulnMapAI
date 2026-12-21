@@ -62,6 +62,21 @@ def ranking_post(scores):
 
 # --- shortlist and heuristic fallback -------------------------------------------------------------
 
+def test_a_generic_label_shortlists_on_the_cpe_product():
+    index = INDEX + [{
+        "path": "unix/http/generic_http_only",
+        "name": "Generic HTTP module",
+        "description": "Affects an HTTP service",
+    }]
+
+    narrowed = rank_modules(index, "http", "2.4.49", cpe="cpe:/a:apache:http_server:2.4.49")
+    broad = rank_modules(index, "http", "2.4.49")
+
+    assert [candidate.path for candidate in narrowed] == [APACHE]
+    assert "unix/http/generic_http_only" in [candidate.path for candidate in broad]
+    assert "unix/http/generic_http_only" not in [candidate.path for candidate in narrowed]
+
+
 def test_empty_service_matches_nothing():
     assert rank_modules(INDEX, "", "1.3.3c") == []
     assert rank_modules(INDEX, None, "1.3.3c") == []

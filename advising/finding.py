@@ -24,7 +24,7 @@ def identity_from_result(result: Dict[str, Any]) -> Dict[str, Any]:
         result (dict): One discovery dict from the scanner.
 
     Returns:
-        dict: host, port, protocol, product, version, service, and script.
+        dict: host, port, protocol, product, version, service, script, and cpe.
     """
     script = result.get("script")
     if not isinstance(script, dict):
@@ -35,9 +35,34 @@ def identity_from_result(result: Dict[str, Any]) -> Dict[str, Any]:
         "protocol": str(result.get("protocol") or "tcp"),
         "product": str(result.get("product") or ""),
         "version": str(result.get("version") or ""),
-        "service": str(result.get("name") or ""),
+        "service": str(result.get("name") or result.get("service") or ""),
         "script": script,
+        "cpe": _cpe_text(result.get("cpe")),
     }
+
+
+def _cpe_text(raw) -> str:
+    """
+    Keeps the CPE nmap reported, including a list if a caller stored one.
+
+    Args:
+        raw: The discovery CPE, a string, a list of strings, or None.
+
+    Returns:
+        str: The first application CPE, otherwise the first non-empty CPE, otherwise ''.
+    """
+    if isinstance(raw, list):
+        chosen = ""
+        for item in raw:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            if text.startswith("cpe:/a:") or text.startswith("cpe:2.3:a:"):
+                return text
+            if not chosen:
+                chosen = text
+        return chosen
+    return str(raw or "").strip()
 
 
 def candidate_record(path: str, version_confirmed: bool, relevance: float) -> Dict[str, Any]:
@@ -132,10 +157,12 @@ class Finding:
     service: str = ""
     product: str = ""
     version: str = ""
+    cpe: str = ""
     script: Dict[str, Any] = field(default_factory=dict)
     candidates: List[Dict[str, Any]] = field(default_factory=list)
     advisories: List[Dict[str, Any]] = field(default_factory=list)
     advisory_reason: str = ""
+    advisory_match: str = ""
     proof_of_concept: Optional[Dict[str, Any]] = None
 
     @classmethod
@@ -157,6 +184,7 @@ class Finding:
             service=str(identity.get("service") or ""),
             product=str(identity.get("product") or ""),
             version=str(identity.get("version") or ""),
+            cpe=_cpe_text(identity.get("cpe")),
             script=identity.get("script") if isinstance(identity.get("script"), dict) else {},
         )
 
@@ -207,6 +235,7 @@ class Finding:
             "version": self.version,
             "service": self.service,
             "script": self.script,
+            "cpe": self.cpe,
         }
 
     def to_dict(self) -> Dict[str, Any]:
@@ -214,13 +243,15 @@ class Finding:
         Serializes the finding as stored fields.
 
         Returns:
-            dict: identity, candidates, advisory_ids, advisory_reason, status, and proof_of_concept.
+            dict: identity, candidates, advisory_ids, advisory_reason, advisory_match, status,
+            and proof_of_concept.
         """
         return {
             "identity": self.identity(),
             "candidates": list(self.candidates),
             "advisory_ids": self.advisory_ids,
             "advisory_reason": "" if self.advisories else self.advisory_reason,
+            "advisory_match": self.advisory_match,
             "status": self.status,
             "proof_of_concept": self.proof_of_concept,
         }

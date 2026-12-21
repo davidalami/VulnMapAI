@@ -27,11 +27,11 @@ class Scanner(Protocol):
 class ExploitManager(Protocol):
     """The narrow slice of ExploitManager the executor needs."""
 
-    def find_candidate_modules(self, service: str, version: str) -> List:
+    def find_candidate_modules(self, service: str, version: str, cpe: str = "") -> List:
         """Returns ranked candidates for a service."""
 
     def exploit_target(self, target: dict, product: str, version: str,
-                       authorized_modules: Optional[List[str]] = None):
+                       authorized_modules: Optional[List[str]] = None, cpe: str = ""):
         """Runs authorized modules, or returns an outcome holding only candidates."""
 
 
@@ -209,14 +209,16 @@ class ActionExecutor:
         if problem:
             return ExecutionResult([problem])
 
-        candidates = self.exploit_manager.find_candidate_modules(discovery.label, discovery.version)
+        candidates = self.exploit_manager.find_candidate_modules(
+            discovery.label, discovery.version, cpe=discovery.cpe)
         records = [candidate_record(candidate.path, candidate.version_confirmed, candidate.relevance)
                    for candidate in candidates]
         self.state.record_candidates(action.host, action.port, records, discovery.protocol)
 
         lookup = self.advisory_lookup(discovery.identity())
         self.state.record_advisories(
-            action.host, action.port, lookup.records, lookup.reason, discovery.protocol)
+            action.host, action.port, lookup.records, lookup.reason, discovery.protocol,
+            match=getattr(lookup, "match", ""))
 
         lines = [f"Candidates for {discovery.describe()}:"]
         if records:
@@ -227,6 +229,8 @@ class ActionExecutor:
 
         lines.append(AttackModeConstants.SUGGEST_ADVISORIES.format(count=len(lookup.records)))
         lines.append(format_evidence(lookup.records) if lookup.records else lookup.reason)
+        if getattr(lookup, "match", ""):
+            lines.append(lookup.match)
         return ExecutionResult(lines)
 
     def _run_exploit(self, action: Action) -> ExecutionResult:
@@ -253,7 +257,7 @@ class ActionExecutor:
 
         # Check the same gate exploit_target applies, so a refusal is explained instead of looking like a
         # failed exploit: only version-confirmed, authorized candidates are ever launched.
-        candidates = self.exploit_manager.find_candidate_modules(service, version)
+        candidates = self.exploit_manager.find_candidate_modules(service, version, cpe=discovery.cpe)
         self.state.record_candidates(action.host, action.port, [
             candidate_record(candidate.path, candidate.version_confirmed, candidate.relevance)
             for candidate in candidates
@@ -266,7 +270,7 @@ class ActionExecutor:
         # Pass only the single authorized module: exploit_target re-filters to version-confirmed,
         # authorized candidates, so this call can only ever launch the module the operator approved.
         outcome = self.exploit_manager.exploit_target(
-            target, service, version, authorized_modules=[action.module])
+            target, service, version, authorized_modules=[action.module], cpe=discovery.cpe)
 
         proof = outcome.proof_of_concept()
         self.state.record_proof_of_concept(action.host, action.port, proof, discovery.protocol)
