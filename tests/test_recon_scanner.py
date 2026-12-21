@@ -170,8 +170,9 @@ class _Host(dict):
 class _FakeScan:
     """Stands in for one nmap run and records the arguments it was given."""
 
-    def __init__(self, hosts):
+    def __init__(self, hosts, xml=b'<nmaprun></nmaprun>'):
         self._hosts = hosts
+        self._xml = xml
         self.calls = []
 
     def scan(self, hosts, ports, arguments):
@@ -184,7 +185,7 @@ class _FakeScan:
         return self._hosts[host]
 
     def get_nmap_last_output(self):
-        return b'<nmaprun></nmaprun>'
+        return self._xml
 
 
 def _tcp_host(ports):
@@ -336,6 +337,31 @@ def test_extract_port_info_keeps_the_cpe_nmap_reported():
     found = scanner.extract_port_info('10.0.0.5', 'tcp', 80, host)
 
     assert found['cpe'] == 'cpe:/a:apache:http_server:2.4.49'
+
+
+def test_open_ports_prefer_the_application_cpe_over_the_os_cpe():
+    # python-nmap keeps only the last <cpe> element, which is the OS one. The scanner must
+    # recover the application CPE from the XML nmap wrote, or the advisory lookup queries
+    # the operating system instead of the service.
+    xml = (
+        b'<nmaprun><host><address addr="10.0.0.5" addrtype="ipv4"/>'
+        b'<ports><port protocol="tcp" portid="22"><state state="open"/>'
+        b'<service name="ssh" product="OpenSSH" version="8.2p1">'
+        b'<cpe>cpe:/a:openbsd:openssh:8.2p1</cpe><cpe>cpe:/o:linux:linux_kernel</cpe>'
+        b'</service></port></ports></host></nmaprun>'
+    )
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    scan = _FakeScan(
+        {'10.0.0.5': _tcp_host({22: {
+            'state': 'open', 'name': 'ssh', 'product': 'OpenSSH', 'version': '8.2p1',
+            'cpe': 'cpe:/o:linux:linux_kernel',
+        }})},
+        xml=xml,
+    )
+
+    found = scanner._open_ports_from_scan(scan, 'tcp')
+
+    assert found[0]['cpe'] == 'cpe:/a:openbsd:openssh:8.2p1'
 
 
 def test_udp_open_filtered_counts_as_open():

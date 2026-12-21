@@ -220,7 +220,12 @@ class Finding:
         Returns:
             list: Ids of the advisories that matched this service.
         """
-        return [record["id"] for record in self.advisories if record.get("id")]
+        ids = []
+        for record in self.advisories:
+            record_id = record.get("id")
+            if record_id and record_id not in ids:
+                ids.append(record_id)
+        return ids
 
     def identity(self) -> Dict[str, Any]:
         """
@@ -279,7 +284,7 @@ class HostAdvisories:
 
     def __init__(self, host: str):
         self.host = str(host)
-        self._records: Dict[tuple, Dict[str, Any]] = {}
+        self._records: Dict[str, Dict[str, Any]] = {}
 
     def add(self, port: int, records) -> None:
         """
@@ -292,11 +297,18 @@ class HostAdvisories:
         for record in records or []:
             if not isinstance(record, dict) or not record.get("id"):
                 continue
-            key = (record.get("source"), record.get("id"))
+            # One record per advisory id, whichever source returned it. Prefer the copy
+            # that carries a score so an unscored duplicate never shadows the scored one.
+            key = str(record["id"])
             stored = self._records.get(key)
             if stored is None:
                 stored = dict(record)
                 stored["ports"] = []
+                self._records[key] = stored
+            elif not stored.get("score") and record.get("score"):
+                ports = stored["ports"]
+                stored = dict(record)
+                stored["ports"] = ports
                 self._records[key] = stored
             if port not in stored["ports"]:
                 stored["ports"].append(port)

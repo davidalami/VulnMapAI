@@ -389,6 +389,34 @@ def _field(discovery: Dict[str, Any], key: str) -> str:
     return str(value).strip()
 
 
+def _fetch_nvd(fetch: Fetch, sleep, monotonic, params: Dict[str, Any]):
+    """
+    Runs one NVD query, retrying transport failures a bounded number of times.
+
+    NVD is slow and drops connections often enough that a single timeout used to zero a
+    service's lookup. Only a transport failure (fetch returns None) is retried; an HTTP
+    status is an answer and is returned as-is. Each attempt takes an NVD quota slot first.
+
+    Args:
+        fetch: HTTP GET, or the test replacement. Returns (status, body) or None.
+        sleep: Replacement for time.sleep.
+        monotonic: Replacement for time.monotonic.
+        params: Query parameters for the NVD endpoint.
+
+    Returns:
+        The fetch result, or None when every attempt failed in transport.
+    """
+    result = None
+    for attempt in range(RetrievalConstants.NVD_MAX_ATTEMPTS):
+        _await_nvd_slot(sleep, monotonic)
+        result = fetch(NVD_URL, params, _nvd_headers())
+        if result is not None:
+            return result
+        if attempt + 1 < RetrievalConstants.NVD_MAX_ATTEMPTS:
+            sleep(RetrievalConstants.NVD_RETRY_DELAY * (attempt + 1))
+    return result
+
+
 def _nvd_by_id(cve_id: str, fetch: Fetch, sleep, monotonic) -> List[Dict[str, Any]]:
     key = ("nvd", cve_id)
     cached = _cached(key)
@@ -396,8 +424,7 @@ def _nvd_by_id(cve_id: str, fetch: Fetch, sleep, monotonic) -> List[Dict[str, An
         return cached
     if _source_disabled("nvd"):
         return []
-    _await_nvd_slot(sleep, monotonic)
-    result = fetch(NVD_URL, {"cveId": cve_id}, _nvd_headers())
+    result = _fetch_nvd(fetch, sleep, monotonic, {"cveId": cve_id})
     return _accept("nvd", key, result, lambda body: _parse_nvd(body))
 
 
@@ -567,7 +594,6 @@ def _nvd_cpe(cpe: str, exact: bool, fetch: Fetch, sleep, monotonic) -> List[Dict
         return cached
     if _source_disabled("nvd"):
         return []
-    _await_nvd_slot(sleep, monotonic)
     params = {"resultsPerPage": RetrievalConstants.KEYWORD_RESULTS}
     if exact:
         # cpeName also returns CVEs where this CPE is only a prerequisite. isVulnerable
@@ -576,7 +602,7 @@ def _nvd_cpe(cpe: str, exact: bool, fetch: Fetch, sleep, monotonic) -> List[Dict
         params["isVulnerable"] = ""
     else:
         params["virtualMatchString"] = cpe
-    result = fetch(NVD_URL, params, _nvd_headers())
+    result = _fetch_nvd(fetch, sleep, monotonic, params)
     records = _accept("nvd", key, result, lambda body: _parse_nvd(body))
     for record in records:
         id_key = ("nvd", record["id"])
@@ -592,9 +618,8 @@ def _nvd_keyword(query: str, product: str, fetch: Fetch, sleep, monotonic) -> Li
         return cached
     if _source_disabled("nvd"):
         return []
-    _await_nvd_slot(sleep, monotonic)
-    result = fetch(NVD_URL, {"keywordSearch": query, "resultsPerPage": RetrievalConstants.KEYWORD_RESULTS},
-                   _nvd_headers())
+    result = _fetch_nvd(fetch, sleep, monotonic,
+                         {"keywordSearch": query, "resultsPerPage": RetrievalConstants.KEYWORD_RESULTS})
     records = _accept("nvd", key, result, lambda body: _parse_nvd(body, product))
     for record in records:
         # The keyword response already holds the NVD record, so a later id lookup must not pace
