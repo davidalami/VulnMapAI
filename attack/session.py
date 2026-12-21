@@ -1,6 +1,6 @@
 from typing import Callable, List
 
-from attack.actions import ACTION_FINISH, ACTION_SUMMARIZE
+from attack.actions import ACTION_FINISH, ACTION_SCAN, ACTION_SUMMARIZE
 from attack.executor import ActionExecutor
 from attack.planner import Planner, PlannerError, PlannerProtocolError, describe_action
 from attack.policy import ActionPolicy
@@ -139,7 +139,13 @@ class InteractiveSession:
             self._summarize(instruction)
             return False
 
-        for line in describe_action(action):
+        shown_top_ports = None
+        if action.kind == ACTION_SCAN:
+            # Show the count that will actually run; the executor clamps again on its way.
+            default_ports = getattr(self.executor, 'default_top_ports', self.policy.MAX_TOP_PORTS)
+            shown_top_ports = self.policy.clamp_top_ports(action.top_ports, default_ports)
+
+        for line in describe_action(action, top_ports=shown_top_ports):
             self.output_func(line)
 
         if decision.needs_confirmation:

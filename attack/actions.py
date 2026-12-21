@@ -49,15 +49,20 @@ class Action:
     message: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict, compare=False)
 
-    def describe(self) -> str:
+    def describe(self, top_ports: Optional[int] = None) -> str:
         """
         Renders the action as a short human-readable line for the operator to confirm.
+
+        Args:
+            top_ports (int): Count to show for a scan instead of the requested one, so the
+                operator confirms the clamped count that will actually run.
 
         Returns:
             str: A one-line description of what would happen.
         """
         if self.kind == ACTION_SCAN:
-            ports = f"{self.top_ports} most common ports" if self.top_ports else "default ports"
+            shown = top_ports if top_ports is not None else self.top_ports
+            ports = f"{shown} most common ports" if shown else "default ports"
             return f"Scan {self.host} ({ports})"
         if self.kind == ACTION_SUGGEST_EXPLOITS:
             return f"List ranked exploit candidates for {self._service_label()}"
