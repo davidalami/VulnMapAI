@@ -1,6 +1,7 @@
 import ipaddress
 import json
 import multiprocessing
+import xml.etree.ElementTree as ET
 import os
 import queue
 import tempfile
@@ -274,7 +275,58 @@ class NetworkScanner:
                 port_info = self.extract_port_info(scanned_host, protocol, port_number, host_data)
                 if port_info:
                     found.append(port_info)
+        preferred = self._preferred_cpes(port_scanner)
+        for port_info in found:
+            cpe = preferred.get((str(port_info.get('host')), port_info.get('protocol'), str(port_info.get('port'))))
+            if cpe:
+                port_info['cpe'] = cpe
         return found
+
+    def _preferred_cpes(self, port_scanner) -> Dict[tuple, str]:
+        """
+        Chooses one CPE per port from the XML nmap wrote for a finished scan.
+
+        python-nmap keeps only the last <cpe> element of a service, which is the operating
+        system one (cpe:/o:...), so the service CPE (cpe:/a:...) is lost before
+        extract_port_info runs. The XML keeps every element, in order: prefer the first
+        application CPE, otherwise the first CPE nmap reported.
+
+        Args:
+            port_scanner: The finished scan, with its XML still available.
+
+        Returns:
+            dict: (host, protocol, port) to the chosen CPE text. Empty when the XML is
+            unavailable or unusable, leaving the extracted values untouched.
+        """
+        try:
+            output = port_scanner.get_nmap_last_output()
+        except Exception:
+            return {}
+        if not output:
+            return {}
+        try:
+            root = ET.fromstring(output)
+        except ET.ParseError:
+            return {}
+        chosen = {}
+        for host_el in root.iter('host'):
+            addr_el = host_el.find("address[@type='ipv4']")
+            if addr_el is None:
+                addr_el = host_el.find("address[@type='ipv6']")
+            if addr_el is None:
+                addr_el = host_el.find('address')
+            if addr_el is None or not addr_el.get('addr'):
+                continue
+            for port_el in host_el.iter('port'):
+                cpes = [c.text.strip() for c in port_el.iter('cpe') if c.text and c.text.strip()]
+                if not cpes:
+                    continue
+                pick = next(
+                    (c for c in cpes if c.startswith('cpe:/a:') or c.startswith('cpe:2.3:a:')),
+                    cpes[0],
+                )
+                chosen[(addr_el.get('addr'), port_el.get('protocol'), port_el.get('portid'))] = pick
+        return chosen
 
     def scan_range(self, subnet_address: str, start_port: int, end_port: int, protocol: str = 'tcp'):
         """
