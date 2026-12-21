@@ -106,6 +106,17 @@ def test_scan_records_discoveries_and_reports_them():
     assert any('Found 2 open port(s)' in line for line in result.lines)
 
 
+def test_scan_warns_when_every_port_is_tcpwrapped():
+    executor, _, _ = build(scanner_results=[
+        {'host': HOST, 'port': 21, 'name': 'tcpwrapped', 'product': '', 'version': ''},
+        {'host': HOST, 'port': 80, 'name': 'tcpwrapped', 'product': '', 'version': ''},
+    ])
+
+    result = executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+
+    assert any('tcpwrapped' in line.lower() and 'warning' in line.lower() for line in result.lines)
+
+
 def test_scan_uses_the_clamped_port_count():
     executor, _, _ = build()
 

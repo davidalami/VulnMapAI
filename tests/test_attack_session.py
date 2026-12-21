@@ -95,6 +95,18 @@ def test_confirmed_scan_executes():
     assert any('Proposed action' in line for line in output)
 
 
+def test_scan_description_shows_the_clamped_port_count():
+    # The planner asked for 1000 ports; policy caps at 300. The operator must be shown the
+    # count that will actually run, not the requested one.
+    session, executor, _, output = build(
+        actions=[Action(kind=ACTION_SCAN, host=HOST, top_ports=1000)], inputs=['y'])
+
+    session.handle("scan the target")
+
+    assert any('300 most common ports' in line for line in output)
+    assert not any('1000 most common ports' in line for line in output)
+
+
 def test_declined_scan_does_not_execute():
     session, executor, _, output = build(actions=[Action(kind=ACTION_SCAN, host=HOST)], inputs=['n'])
 

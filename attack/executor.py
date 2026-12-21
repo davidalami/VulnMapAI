@@ -12,7 +12,7 @@ from attack.actions import (
 )
 from attack.policy import ActionPolicy
 from attack.state import AssessmentState
-from constants import AttackModeConstants
+from constants import AttackModeConstants, ScannerConstants
 from recon.async_scanner import ScanFailed
 from utils.logger import Logger
 
@@ -160,6 +160,10 @@ class ActionExecutor:
 
         lines.append(AttackModeConstants.SCAN_FOUND.format(count=len(discoveries), host=action.host))
         lines.extend(f"  {discovery.describe()}" for discovery in discoveries)
+        if results and all(
+                result.get('name') == ScannerConstants.UNIDENTIFIED_SERVICE and not result.get('product')
+                for result in results):
+            lines.append(AttackModeConstants.TCPWRAPPED_WARNING.format(host=action.host))
         return ExecutionResult(lines)
 
     def _recorded_service(self, action: Action, unknown_message: str):

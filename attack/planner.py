@@ -134,17 +134,18 @@ class Planner:
             raise PlannerError(AttackModeConstants.LLM_FAILED) from error
 
 
-def describe_action(action: Action) -> List[str]:
+def describe_action(action: Action, top_ports: int = None) -> List[str]:
     """
     Renders an action and the planner's justification for operator display.
 
     Args:
         action (Action): The proposed action.
+        top_ports (int): Effective (clamped) scan size to show instead of the requested one.
 
     Returns:
         list: Lines to print before asking for confirmation.
     """
     return [
-        AttackModeConstants.PLAN_HEADER.format(description=action.describe()),
+        AttackModeConstants.PLAN_HEADER.format(description=action.describe(top_ports=top_ports)),
         AttackModeConstants.PLAN_REASONING.format(message=action.message or AttackModeConstants.NO_MESSAGE),
     ]
