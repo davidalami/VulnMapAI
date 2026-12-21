@@ -117,6 +117,18 @@ def test_scan_warns_when_every_port_is_tcpwrapped():
     assert any('tcpwrapped' in line.lower() and 'warning' in line.lower() for line in result.lines)
 
 
+def test_scan_warns_when_names_were_inferred_after_tcpwrapped():
+    # The scanner replaces tcpwrapped with the pass-one name and marks it unverified; the
+    # warning must still fire on those inferred names.
+    executor, _, _ = build(scanner_results=[
+        {'host': HOST, 'port': 21, 'name': 'ftp', 'product': '', 'version': '', 'unverified': True},
+    ])
+
+    result = executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+
+    assert any('tcpwrapped' in line.lower() and 'warning' in line.lower() for line in result.lines)
+
+
 def test_scan_uses_the_clamped_port_count():
     executor, _, _ = build()
 

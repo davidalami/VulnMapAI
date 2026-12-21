@@ -339,6 +339,27 @@ def test_pass_two_tcpwrapped_port_keeps_the_pass_one_service_name(monkeypatch):
 
     assert len(scan.calls) == 2
     assert found[0]['name'] == 'ftp'
+    assert found[0]['unverified'] is True
+
+
+def test_pass_two_keeps_the_first_xml_when_the_retry_is_discarded(tmp_path, monkeypatch):
+    # The saved pass-two XML is the raw evidence for the reported results. A discarded
+    # retry must not overwrite it with a scan whose results were not used.
+    scanner = NetworkScanner(['10.0.0.5'], 5, output_dir=tmp_path)
+    wrapped = _FakeScan(
+        {'10.0.0.5': _tcp_host({21: {'state': 'open', 'name': 'tcpwrapped'}})}, xml=b'<first/>')
+    retry = _FakeScan(
+        {'10.0.0.5': _tcp_host({21: {'state': 'open', 'name': 'tcpwrapped'}})}, xml=b'<second/>')
+    scans = [wrapped, retry]
+
+    def fake_scan(hosts, ports, arguments):
+        return scans.pop(0)
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    scanner._pass_two_host('10.0.0.5', [21], 'tcp', ipv6=False)
+
+    assert (tmp_path / 'nmap-pass2-tcp-10.0.0.5.xml').read_bytes() == b'<first/>'
 
 
 def test_pass_two_keeps_a_port_the_version_scan_omitted(monkeypatch):

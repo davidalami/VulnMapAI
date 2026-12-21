@@ -161,7 +161,8 @@ class ActionExecutor:
         lines.append(AttackModeConstants.SCAN_FOUND.format(count=len(discoveries), host=action.host))
         lines.extend(f"  {discovery.describe()}" for discovery in discoveries)
         if results and all(
-                result.get('name') == ScannerConstants.UNIDENTIFIED_SERVICE and not result.get('product')
+                result.get('unverified')
+                or (result.get('name') == ScannerConstants.UNIDENTIFIED_SERVICE and not result.get('product'))
                 for result in results):
             lines.append(AttackModeConstants.TCPWRAPPED_WARNING.format(host=action.host))
         return ExecutionResult(lines)

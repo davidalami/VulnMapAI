@@ -604,9 +604,11 @@ class NetworkScanner:
             self.logger.warning(
                 f'Pass two for {host} returned tcpwrapped for every port; retrying version detection once.')
             retry_scanner = self._scan_nmap(host, port_list, arguments)
-            self._save_xml(filename, retry_scanner)
             retry_found = self._open_ports_from_scan(retry_scanner, protocol)
             if any(not self._is_unidentified(item) for item in retry_found):
+                # Only the selected attempt replaces the saved XML, so the raw artifact
+                # always supports the results the report was built from.
+                self._save_xml(filename, retry_scanner)
                 found = retry_found
         seen = {(item['host'], item['port'], item['protocol']) for item in found}
         for port in ports:
@@ -624,7 +626,11 @@ class NetworkScanner:
                 prior_record = prior.get((item.get('port'), item.get('protocol')))
                 prior_name = prior_record.get('name') if prior_record else None
                 if prior_name and prior_name != ScannerConstants.UNIDENTIFIED_SERVICE:
+                    # The name is inferred from the port table, not fingerprinted. Mark it
+                    # so the operator-facing warning can still tell it apart from a
+                    # version-detected identity.
                     item['name'] = prior_name
+                    item['unverified'] = True
         return found
 
     def checks_for_service(self, service: str, port: int) -> List[str]:
