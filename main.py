@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 
 from attack.executor import ActionExecutor
 from attack.planner import Planner
@@ -6,9 +7,10 @@ from attack.policy import ActionPolicy
 from attack.scope import ScopeError, TargetScope
 from attack.session import InteractiveSession
 from attack.state import AssessmentState
-from constants import AttackModeConstants, ScannerConstants
+from constants import AttackModeConstants, CompareConstants, ScannerConstants
 from exploit.metasploit import ExploitManager
 from orchestration.pentest import PenetrationTester
+from orchestration.run_store import run_directory
 from recon.async_scanner import NetworkScanner
 from webapp.app import app
 
@@ -70,7 +72,36 @@ def run_batch(scope_entries, top_ports, authorized_modules, serve, udp=False, ip
         return 1
 
     if serve:
+        app.config['OPEN_RUN'] = None
         app.run(debug=False, host='0.0.0.0', port=1337)
+    return 0
+
+
+def run_serve(run_id=None):
+    """
+    Starts the report viewer without scanning.
+
+    Args:
+        run_id (str): Run directory to open, or None to open the latest run.
+
+    Returns:
+        int: 0 when the viewer stops, 2 when the named run is missing, 130 when cancelled.
+    """
+    if run_id:
+        try:
+            run_directory(Path(app.config['REPORT_FOLDER']), run_id)
+        except FileNotFoundError:
+            print('Error: {}'.format(CompareConstants.SCAN_NOT_FOUND.format(run=run_id)))
+            return 2
+        app.config['OPEN_RUN'] = run_id
+    else:
+        app.config['OPEN_RUN'] = None
+
+    try:
+        app.run(debug=False, host='0.0.0.0', port=1337)
+    except KeyboardInterrupt:
+        print('\nCancelled.')
+        return 130
     return 0
 
 
@@ -166,15 +197,18 @@ def build_parser():
                         help='Also scan UDP with the same two passes and timeouts. Off by default.')
     parser.add_argument('--ipv6', action='store_true',
                         help='Scan IPv6 targets. Off by default. IPv6 scope is refused without this flag.')
+    parser.add_argument('--serve', nargs='?', const='', default=None, metavar='RUN',
+                        help='Open the report viewer without scanning. Optionally name a run directory to open.')
     return parser
 
 
 def run(argv=None):
     """
-    Parses CLI arguments and runs either a batch scan or the interactive session.
+    Parses CLI arguments and runs a batch scan, the interactive session, or the viewer alone.
 
-    Both modes take targets only from `--scope`. A batch scan writes one directory under `report/`
-    and serves the viewer unless `--no-serve` is set.
+    Batch and interactive modes take targets only from `--scope`. A batch scan writes one directory
+    under `report/` and serves the viewer unless `--no-serve` is set. `--serve` opens that viewer
+    without scanning.
 
     Args:
         argv (list): Arguments, excluding the program name. Defaults to the process arguments.
@@ -194,6 +228,18 @@ def run(argv=None):
     # must not be scanned under a name that could resolve somewhere else.
     if args.targets:
         parser.error('Targets are set with --scope; drop the positional targets.')
+    if args.serve is not None:
+        if args.scope:
+            parser.error(CompareConstants.SERVE_NO_SCOPE)
+        if args.interactive:
+            parser.error(CompareConstants.SERVE_NO_INTERACTIVE)
+        if args.no_serve:
+            parser.error(CompareConstants.SERVE_NO_NO_SERVE)
+        if args.authorized_modules:
+            parser.error(CompareConstants.SERVE_NO_MODULES)
+        if args.udp or args.ipv6:
+            parser.error(CompareConstants.SERVE_NO_SCAN_FLAGS)
+        return run_serve(args.serve or None)
     if not args.scope:
         parser.error('at least one --scope is required (e.g. --scope 10.10.10.0/24).')
     if args.interactive and args.no_serve:

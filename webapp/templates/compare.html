@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Compare scans</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/css/materialize.min.css">
+</head>
+<body>
+    <div class="container">
+        <p><a href="/">Back to scans</a></p>
+        <h4 class="center-align">Compare scans</h4>
+
+        {% if runs | length < 2 %}
+            <p>Two saved scans are needed before they can be compared.</p>
+        {% else %}
+            <form action="/compare" method="get" class="section">
+                <label for="left">First scan</label>
+                <select id="left" name="left" class="browser-default">
+                    {% for run in runs %}
+                        <option value="{{ run.id }}"
+                            {% if diff and run.id == diff.earlier.id %}selected{% endif %}>
+                            {{ run.start }} — {{ run.targets | join(', ') }} ({{ run.status }})
+                        </option>
+                    {% endfor %}
+                </select>
+                <label for="right">Second scan</label>
+                <select id="right" name="right" class="browser-default">
+                    {% for run in runs %}
+                        <option value="{{ run.id }}"
+                            {% if diff and run.id == diff.later.id %}selected
+                            {% elif not diff and loop.index == 2 %}selected{% endif %}>
+                            {{ run.start }} — {{ run.targets | join(', ') }} ({{ run.status }})
+                        </option>
+                    {% endfor %}
+                </select>
+                <button class="btn waves-effect waves-light" type="submit">Compare</button>
+            </form>
+        {% endif %}
+
+        {% if diff %}
+            <h5>Earlier: {{ diff.earlier.id }}</h5>
+            <p>Status: {{ diff.earlier.status }}</p>
+            <p>Started: {{ diff.earlier.start }}</p>
+            <p>Finished: {{ diff.earlier.finish or "not yet" }}</p>
+            <p>Targets: {{ diff.earlier.targets | join(', ') }}</p>
+
+            <h5>Later: {{ diff.later.id }}</h5>
+            <p>Status: {{ diff.later.status }}</p>
+            <p>Started: {{ diff.later.start }}</p>
+            <p>Finished: {{ diff.later.finish or "not yet" }}</p>
+            <p>Targets: {{ diff.later.targets | join(', ') }}</p>
+
+            <h6>Ports opened</h6>
+            <ul class="collection">
+                {% for item in diff.ports_opened %}
+                    <li class="collection-item">{{ item.host }} {{ item.port }}/{{ item.protocol }}</li>
+                {% else %}
+                    <li class="collection-item">No ports opened.</li>
+                {% endfor %}
+            </ul>
+
+            <h6>Ports closed</h6>
+            <ul class="collection">
+                {% for item in diff.ports_closed %}
+                    <li class="collection-item">{{ item.host }} {{ item.port }}/{{ item.protocol }}</li>
+                {% else %}
+                    <li class="collection-item">No ports closed.</li>
+                {% endfor %}
+            </ul>
+
+            <h6>Versions changed</h6>
+            <ul class="collection">
+                {% for item in diff.versions_changed %}
+                    <li class="collection-item">
+                        {{ item.host }} {{ item.port }}/{{ item.protocol }}:
+                        {{ item.earlier_product }} {{ item.earlier_version }}
+                        →
+                        {{ item.later_product }} {{ item.later_version }}
+                    </li>
+                {% else %}
+                    <li class="collection-item">No versions changed.</li>
+                {% endfor %}
+            </ul>
+
+            <h6>Advisories appeared</h6>
+            <ul class="collection">
+                {% for item in diff.advisories_appeared %}
+                    <li class="collection-item">
+                        {{ item.id }} ({{ item.source }}) on {{ item.host }}
+                        {% if item.port %}port {{ item.port }}{% endif %}
+                    </li>
+                {% else %}
+                    <li class="collection-item">No advisories appeared.</li>
+                {% endfor %}
+            </ul>
+
+            <h6>Advisories disappeared</h6>
+            <ul class="collection">
+                {% for item in diff.advisories_disappeared %}
+                    <li class="collection-item">
+                        {{ item.id }} ({{ item.source }}) on {{ item.host }}
+                        {% if item.port %}port {{ item.port }}{% endif %}
+                    </li>
+                {% else %}
+                    <li class="collection-item">No advisories disappeared.</li>
+                {% endfor %}
+            </ul>
+
+            <h6>Modules that became version-confirmed</h6>
+            <ul class="collection">
+                {% for item in diff.modules_confirmed %}
+                    <li class="collection-item">
+                        {{ item.path }} on {{ item.host }} {{ item.port }}/{{ item.protocol }}
+                    </li>
+                {% else %}
+                    <li class="collection-item">No modules became version-confirmed.</li>
+                {% endfor %}
+            </ul>
+
+            <h6>Modules that stopped matching</h6>
+            <ul class="collection">
+                {% for item in diff.modules_unconfirmed %}
+                    <li class="collection-item">
+                        {{ item.path }} on {{ item.host }} {{ item.port }}/{{ item.protocol }}
+                    </li>
+                {% else %}
+                    <li class="collection-item">No modules stopped matching.</li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>
+</body>
+</html>

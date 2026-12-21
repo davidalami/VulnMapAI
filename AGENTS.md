@@ -29,6 +29,13 @@ docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmap
 
 The process stays up after a finished scan and serves http://localhost:1337/. Pass `--no-serve` to write the run and exit instead. Exit 0 means the scan finished. A non-zero exit means it failed.
 
+To reopen a saved run without scanning, pass `--serve`. `--serve` does not take `--scope` and does not start a scan. With no name it opens the latest run. `--serve <run-directory>` opens that run. The page lists earlier runs with start, targets, and status, and `/compare` compares two runs: ports that opened or closed, versions that changed, advisories that appeared or disappeared, and modules that became version-confirmed or stopped matching.
+
+```bash
+.venv/bin/python main.py --serve
+.venv/bin/python main.py --serve <run-directory>
+```
+
 Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`), plus `advisories`: every advisory retrieved in the run, once per host, with the ports that matched. It also records `coverage`, one row per host the scan checked, and `summary`, written from those rows and the stored advisories. A coverage row names the host, the ports requested, the ports that were open, and for each open service whether the advisory lookup ran, was skipped, or failed and why, and whether ranking used Baseten or the local heuristic. A host with no open ports still gets a row. The same directory holds the nmap XML from both passes, named `nmap-pass1-*.xml` and `nmap-pass2-*.xml`, and any allowlisted follow-up check as `nmap-check-*.xml`. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
 
 One JSON file is written per discovered service, named `<host>_<port>.json` for TCP and `<host>_<port>_udp.json` for UDP, and only after its payload is complete. A host outside `--scope` is not written.

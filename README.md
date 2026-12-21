@@ -90,6 +90,15 @@ Once the scanning process completes, the web application powered by Flask become
 You can view the generated report by opening your web browser and navigating to http://localhost:1337/.
 The page lists every scan kept under `report/` and opens the latest. Each scan is its own directory: `run.json` records the targets, the start and finish times, and a status of `running`, `completed`, or `failed`. It also records one coverage row per host the scan checked, including a host with no open ports, and a summary written from those rows and the stored advisories. Each row says which ports were requested, which were open, whether the advisory lookup ran or was skipped and why, and whether ranking used Baseten or the local heuristic. Each TCP service is a `<host>_<port>.json` file, and each UDP service is a `<host>_<port>_udp.json` file, written only after its contents are complete. The same directory keeps the nmap XML from both scan passes. Older scans stay on disk. Pass `--no-serve` to write the run and exit instead of leaving the viewer up. The process exits 0 when the scan finished and non-zero when it failed.
 
+To reopen a saved scan without scanning again:
+
+```
+python main.py --serve
+python main.py --serve 20261220T095419439000Z
+```
+
+`--serve` does not take `--scope`. The page lists earlier runs with start, targets, and status. Compare two runs to see ports that opened or closed, versions that changed, advisories that appeared or disappeared, and modules that became version-confirmed or stopped matching.
+
 A scan finds open ports first, with a host timeout and a retry cap, then runs version detection and scripts only on those ports, with a script timeout. `--udp` and `--ipv6` are off by default and use the same bounds. An IPv6 `--scope` is refused unless `--ipv6` is set. After the banner, a follow-up check runs only when its name is on the fixed allowlist and nmap already named a matching service on that host and port. The model does not supply the nmap command.
 
 #### Asking questions about a report

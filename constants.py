@@ -229,5 +229,15 @@ class CoverageConstants:
     CHECKED = "Checked {count} {noun}."
     NO_ADVISORIES = "No advisories were stored."
     STORED_ADVISORIES = "Stored advisories:"
-    
+
+
+class CompareConstants:
+    """Copy and CLI errors for opening a saved run and comparing two runs."""
+
+    SCAN_NOT_FOUND = "Scan {run!r} was not found."
+    SERVE_NO_SCOPE = "--serve opens saved runs and does not take --scope."
+    SERVE_NO_INTERACTIVE = "--serve cannot be combined with --interactive."
+    SERVE_NO_NO_SERVE = "--serve cannot be combined with --no-serve."
+    SERVE_NO_MODULES = "--serve does not run modules."
+    SERVE_NO_SCAN_FLAGS = "--serve does not scan."
 
