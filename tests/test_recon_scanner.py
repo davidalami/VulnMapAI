@@ -575,6 +575,8 @@ def test_brute_followup_runs_with_wordlist_args_and_longer_timeout(tmp_path, mon
     assert 'userdb=' in arguments
     assert 'passdb=' in arguments
     assert '180s' in arguments
+    # The 180s script budget must not be undercut by the 120s pass-one host timeout.
+    assert '--host-timeout' not in arguments
 
 
 def test_brute_followup_rejects_a_service_it_does_not_cover():

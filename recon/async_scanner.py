@@ -149,7 +149,8 @@ class NetworkScanner:
         return False
 
     def _scan_arguments(self, protocol: str, version_detection: bool, ipv6: bool,
-                        scripts: Optional[str] = None, script_timeout: Optional[str] = None) -> str:
+                        scripts: Optional[str] = None, script_timeout: Optional[str] = None,
+                        host_timeout: bool = True) -> str:
         """
         Builds the nmap argument string for one pass or follow-up.
 
@@ -161,6 +162,7 @@ class NetworkScanner:
             ipv6 (bool): True when this target is IPv6 and IPv6 scanning is enabled.
             scripts (Optional[str]): A `--script=...` argument built by the scanner, or None.
             script_timeout (Optional[str]): Per-script timeout override (brute-force checks).
+            host_timeout (bool): Whether pass-one style host timeout applies.
 
         Returns:
             str: Arguments for python-nmap. Ports are passed separately.
@@ -170,10 +172,12 @@ class NetworkScanner:
             parts.append(ScannerConstants.IPV6_FLAG)
         parts.append(ScannerConstants.UDP_SCAN if protocol == 'udp' else ScannerConstants.TCP_SCAN)
         parts.append(ScannerConstants.TIMING)
-        if not version_detection:
+        if host_timeout and not version_detection:
             # Pass one gets a host timeout so a dead range cannot stall the scan. Pass two
             # must not have one: version detection across several slow services legitimately
             # takes longer, and nmap then returns a timed-out host with no port results.
+            # Bounded single-script follow-ups (brute checks) opt out too: their script
+            # timeout legitimately exceeds the pass-one host bound.
             parts.append('--host-timeout')
             parts.append(ScannerConstants.HOST_TIMEOUT)
         parts.append('--max-retries')
@@ -795,18 +799,23 @@ class NetworkScanner:
 
         scripts = '--script={}'.format(check)
         script_timeout = None
+        host_timeout = True
         if check in ScannerConstants.BRUTE_CHECKS:
             # Request-only credential checks: the wordlists are fixed repo files, the caller
             # supplies neither paths nor arguments, and the longer timeout bounds the run.
+            # The pass-one host timeout would kill the host before that script budget is
+            # spent, so this bounded one-port run opts out of it.
             scripts += ' --script-args userdb={},passdb={}'.format(
                 BRUTE_USERS_FILE, BRUTE_PASSWORDS_FILE)
             script_timeout = ScannerConstants.BRUTE_SCRIPT_TIMEOUT
+            host_timeout = False
         arguments = self._scan_arguments(
             protocol,
             version_detection=False,
             ipv6=ipv6 and self.ipv6,
             scripts=scripts,
             script_timeout=script_timeout,
+            host_timeout=host_timeout,
         )
         port_scanner = self._scan_nmap(str(host), str(port_number), arguments)
         filename = ScannerConstants.FOLLOWUP_XML.format(

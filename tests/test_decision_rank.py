@@ -451,7 +451,8 @@ def test_wait_for_success_ignores_sessions_opened_before_the_run():
     manager = ExploitManager()
 
     class _Sessions:
-        list = [{'id': 1}]
+        # The real RPC client returns a mapping keyed by session id, not a list.
+        list = {'1': {'id': 1, 'type': 'shell'}}
 
     class _Client:
         sessions = _Sessions()
