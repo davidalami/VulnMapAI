@@ -44,6 +44,10 @@ class EngageState:
         self.ui_root = Path(ui_root)
         self.report_root = Path(report_root) if report_root else None
         self.ctx = Context(data_file=str(data_file) if data_file else None, latency_ms=latency_ms)
+        # Read the database before serving. Without this the workspace would start empty and the
+        # first save would overwrite every engagement already recorded.
+        if not self.ctx.load() and data_file:
+            print('[engage] starting with an empty workspace: no database at {}'.format(data_file))
         self.theme_script_hash = self._theme_hash()
         self.csp = CSP_TEMPLATE.format(
             inline=" 'sha256-{}'".format(self.theme_script_hash) if self.theme_script_hash else '')
@@ -538,7 +542,10 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
 
     @blueprint.route('/engage')
     @blueprint.route('/engage/')
-    def page():
+    # The client routes on the URL hash, but a link may also arrive as a path segment; either
+    # way the same page is served and the client decides what to open.
+    @blueprint.route('/engage/<path:rest>')
+    def page(rest=None):
         index = state.ui_root / 'web' / 'index.html'
         if not index.is_file():
             return Response('The workspace client has not been built. Run `npm run build` in ui/.',

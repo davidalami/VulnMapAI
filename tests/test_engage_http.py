@@ -468,3 +468,41 @@ def test_scanning_cannot_be_started_from_the_workspace(run_client):
             assert response.status_code == 422
         else:
             assert run_client.post(path, json={'scope': '192.0.2.0/24'}).status_code in (404, 405)
+
+
+# ---------------------------------------------------------------- persistence
+
+
+def test_the_workspace_reads_its_database_at_startup(tmp_path):
+    """A saved engagement survives a restart, and the first save does not overwrite it."""
+    from engage.core import Context, get_user
+    from engage.graph import create_engagement
+    from engage.web import EngageState
+
+    data_file = tmp_path / 'engage-db.json'
+    seed_context = Context(data_file=str(data_file))
+    engagement = create_engagement(seed_context, get_user(seed_context, 'usr_operator'), {
+        'name': 'Persisted engagement',
+        'purpose': 'Written before the server starts, to prove it is read back.',
+        'ownerId': 'usr_operator', 'scope': ['192.0.2.0/24'],
+        'windowStart': '2026-01-01T00:00:00+00:00',
+        'windowEnd': '2027-01-01T00:00:00+00:00',
+    })
+    seed_context.save_now()
+
+    state = EngageState(ui_root=Path(__file__).resolve().parents[1] / 'ui',
+                        data_file=data_file, report_root=None)
+    try:
+        listed = list(state.ctx.db['engagements'])
+        assert engagement['id'] in listed, \
+            'the server must load the database before serving, not start empty'
+    finally:
+        state.ctx.close()
+
+
+def test_the_page_is_served_for_a_deep_link(client):
+    """A link to one engagement must load the page, not a 404, so a refresh keeps working."""
+    page = client.get('/engage/eng_example')
+    assert page.status_code == 200
+    assert b'<div id="root">' in page.data
+    assert client.get('/engage/eng_example/report/rep_1').status_code == 200

@@ -13,7 +13,7 @@ const watch = args.includes("--watch");
 // Shared, pure TypeScript modules are transpiled once for Node, so the mock service
 // and the browser use the same contracts, identifier rules and report calculations.
 await build({
-  entryPoints: ["shared/contracts.ts", "shared/identifiers.ts", "shared/security-report-model.ts", "web/engage/graph-model.ts"],
+  entryPoints: ["shared/contracts.ts", "shared/identifiers.ts", "shared/security-report-model.ts", "shared/route.ts", "web/engage/graph-model.ts"],
   outdir: "dist/shared",
   entryNames: "[name]",
   format: "esm",

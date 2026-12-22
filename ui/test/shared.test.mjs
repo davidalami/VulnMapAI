@@ -160,3 +160,25 @@ test("report model: same input, same output", () => {
   const input = { referenceTime: ref, findings: [finding("x", { severity: "high" }), finding("y", { remediationStatus: "resolved", dueDate: at(1), fixedDate: at(-1) })] };
   assert.deepEqual(computeSecuritySummary(input), computeSecuritySummary(structuredClone(input)));
 });
+
+// ---------------------------------------------------------------- route parsing
+// The route decides which engagement opens. A path-style link must resolve to the same
+// engagement as the equivalent hash, or a pasted URL silently opens the wrong one.
+import { parseRoute } from "../dist/shared/route.mjs";
+
+test("route: hash and path forms resolve to the same engagement", () => {
+  const at = (pathname, hash) => parseRoute({ pathname, hash });
+  assert.deepEqual(at("/engage", ""), { mode: "engage", engagementId: null });
+  assert.deepEqual(at("/engage/eng_a", ""), { mode: "engage", engagementId: "eng_a" });
+  assert.deepEqual(at("/engage", "#/engage/eng_a"), { mode: "engage", engagementId: "eng_a" });
+  assert.deepEqual(at("/engage", "#/eng_a"), { mode: "engage", engagementId: "eng_a" });
+  assert.deepEqual(at("/engage/eng_a", ""), at("/engage", "#/engage/eng_a"));
+});
+
+test("route: report links keep both identifiers, and other modes are recognised", () => {
+  const at = (pathname, hash) => parseRoute({ pathname, hash });
+  assert.deepEqual(at("/engage", "#/report/eng_a/rep_1"), { mode: "report", engagementId: "eng_a", reportId: "rep_1" });
+  assert.deepEqual(at("/engage/eng_a/report/rep_1", ""), { mode: "report", engagementId: "eng_a", reportId: "rep_1" });
+  assert.deepEqual(at("/engage", "#/chat"), { mode: "chat" });
+  assert.deepEqual(at("/engage", "#/canvas"), { mode: "canvas" });
+});

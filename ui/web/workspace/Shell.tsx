@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { readEngagePrefs, useApp, type ThemePreference } from "../app-store.ts";
+import { parseRoute, type Route } from "../../shared/route.ts";
 import { formatDate, titleCase } from "../format.ts";
 import { Icon } from "../icons.tsx";
 import { Chip, cx, EmptyState, ErrorBanner, IconButton, Loading, Popover, toast, Toasts } from "../ui.tsx";
@@ -10,23 +11,10 @@ import { AdoptRunDialog, NewEngagementDialog } from "../engage/Dialogs.tsx";
 import { EngageWorkspace, NoEngagement } from "../engage/EngageWorkspace.tsx";
 import { ReportPage } from "../report/findings-report-page.tsx";
 
-type Route =
-  | { mode: "engage"; engagementId: string | null }
-  | { mode: "chat" | "split" | "canvas" }
-  | { mode: "report"; engagementId: string; reportId: string };
-
-function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
-  if (parts[0] === "report" && parts[1] && parts[2]) return { mode: "report", engagementId: parts[1], reportId: parts[2] };
-  if (parts[0] === "chat" || parts[0] === "split" || parts[0] === "canvas") return { mode: parts[0] };
-  // Engage is the default entry when the URL does not name another mode.
-  return { mode: "engage", engagementId: parts[0] === "engage" ? parts[1] ?? null : null };
-}
-
 function useRoute(): Route {
-  const [route, setRoute] = useState(() => parseRoute(location.hash));
+  const [route, setRoute] = useState(() => parseRoute(location));
   useEffect(() => {
-    const on = () => setRoute(parseRoute(location.hash));
+    const on = () => setRoute(parseRoute(location));
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
