@@ -48,9 +48,11 @@ class FakeExploitManager:
         self.find_calls.append((service, version))
         return self.candidates
 
-    def exploit_target(self, target, product, version, authorized_modules=None, cpe=""):
+    def exploit_target(self, target, product, version, authorized_modules=None, cpe="",
+                       authorize_all_modules=False):
         self.calls.append({'target': dict(target), 'product': product, 'version': version,
-                           'authorized_modules': list(authorized_modules or [])})
+                           'authorized_modules': list(authorized_modules or []),
+                           'authorize_all_modules': authorize_all_modules})
         return ExploitOutcome(candidates=list(self.candidates), runs=list(self.runs))
 
 

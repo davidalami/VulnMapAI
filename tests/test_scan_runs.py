@@ -96,8 +96,10 @@ class RecordingExploitManager:
     def __init__(self):
         pass
 
-    def exploit_target(self, target, product, version, authorized_modules=None, cpe=""):
-        RecordingExploitManager.seen.append((target, product, version, authorized_modules))
+    def exploit_target(self, target, product, version, authorized_modules=None, cpe="",
+                       authorize_all_modules=False):
+        RecordingExploitManager.seen.append(
+            (target, product, version, authorized_modules, authorize_all_modules))
         return ExploitOutcome(
             candidates=[ExploitCandidate(path='unix/http/example', name='example',
                                          version_confirmed=False, relevance=3)],
