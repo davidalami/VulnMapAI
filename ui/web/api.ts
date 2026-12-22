@@ -86,12 +86,36 @@ const e = (id: string) => `/api/engagements/${encodeURIComponent(id)}`;
 
 export interface AssetResult { input: string; status: "created" | "duplicate" | "rejected"; identifier?: string; nodeId?: string; reason?: string }
 export interface Capabilities {
-  discovery: Array<{ id: string; name: string }>;
+  discovery: Array<{
+    id: string;
+    name: string;
+    description?: string;
+    configurable?: {
+      topPorts?: { min: number; max: number; default: number; label?: string };
+      udp?: { default: boolean; label?: string };
+      ipv6?: { default: boolean; label?: string };
+    };
+    requires?: string[];
+  }>;
   discoveryUnavailableReason: string;
   maxArtifactBytes: number;
   mock: boolean;
   /** The service can import a completed scan run by id. */
   scanRuns?: boolean;
+}
+/** One discovery run started from the workspace. */
+export interface DiscoveryJob {
+  id: string;
+  engagementId: string;
+  nodeId: string;
+  identifier: string;
+  operationId: string;
+  settings: { topPorts: number; udp: boolean; ipv6: boolean };
+  status: "running" | "complete" | "failed";
+  stage: string;
+  runId: string | null;
+  importId: string | null;
+  error: { code: string; message: string } | null;
 }
 /** One run directory written by the scanner. */
 export interface ScanRunInfo {
@@ -146,6 +170,11 @@ export const api = {
 
   imports: (id: string) => get<ImportJob[]>(`${e(id)}/imports`),
   createImport: (id: string, body: { fixtureId?: string; importerId?: string | null; filename?: string; content?: string; runId?: string }) => post<ImportJob>(`${e(id)}/imports`, body),
+
+  discoveries: (id: string) => get<DiscoveryJob[]>(`${e(id)}/discoveries`),
+  discovery: (id: string, jobId: string) => get<DiscoveryJob>(`${e(id)}/discoveries/${jobId}`),
+  startDiscovery: (id: string, body: { operationId: string; nodeId: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
+    post<DiscoveryJob>(`${e(id)}/discoveries`, body),
   commitImport: (id: string, importId: string, resolutions: Record<string, "keep" | "incoming">) => post<ImportJob>(`${e(id)}/imports/${importId}/commit`, { resolutions }),
   cancelImport: (id: string, importId: string) => post<ImportJob>(`${e(id)}/imports/${importId}/cancel`),
 

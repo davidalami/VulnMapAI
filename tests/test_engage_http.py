@@ -110,6 +110,7 @@ def test_denied_attempts_are_recorded(client):
 
 
 def test_no_command_execution_surface_exists(client):
+    """Discovery is a closed operation, not a command runner."""
     _as(client, 'usr_operator')
     engagement_id = _engagement(client)
     for path in ('/api/execute', '/api/command', '/api/actions/run',
@@ -119,7 +120,25 @@ def test_no_command_execution_surface_exists(client):
         response = client.post(path, json={'command': 'id'})
         assert response.status_code in (404, 405), path
     capabilities = client.get('/api/capabilities').get_json()
-    assert capabilities['discovery'] == [], 'no discovery operation is exposed by the workspace'
+    # Exactly one operation is exposed, and it carries a bounded configuration rather than a
+    # free-form argument list.
+    assert [item['id'] for item in capabilities['discovery']] == ['nmap-service-discovery']
+    assert 'topPorts' in capabilities['discovery'][0]['configurable']
+
+
+def test_discovery_endpoint_refuses_a_command_string(client):
+    """The discovery route accepts a closed request, so a raw nmap argument is rejected."""
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id),
+                json={'identifiers': ['192.0.2.10']})
+    node_id = _nodes(client, engagement_id)[0]['id']
+    for extra in ({'arguments': '-p- --script vuln'}, {'command': 'nmap 192.0.2.10'},
+                  {'operationId': 'shell.run'}):
+        body = {'operationId': 'nmap-service-discovery', 'nodeId': node_id}
+        body.update(extra)
+        response = client.post('/api/engagements/{}/discoveries'.format(engagement_id), json=body)
+        assert response.status_code == 422, body
 
 
 def test_unknown_request_fields_are_rejected(client):

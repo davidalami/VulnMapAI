@@ -51,7 +51,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "asset.details", label: "Asset details", description: "Open identifier, scope association and observation summary.", icon: "info", group: "Review", kinds: ["asset"], unavailable: () => null, run: tab("details") },
   { id: "asset.scope-review", label: "Review scope", description: "Show which permitted-asset entry covers this target.", icon: "shield", group: "Review", kinds: ["asset"], unavailable: () => null, run: tab("overview") },
   {
-    id: "discovery.run", label: "Approved discovery", description: "Start a reviewed, non-intrusive discovery operation that the environment has registered.", icon: "crosshair", group: "Review", kinds: ["asset"],
+    id: "discovery.run", label: "Approved discovery", description: "Start a reviewed, non-intrusive nmap discovery run for this target: open ports, then service versions.", icon: "crosshair", group: "Review", kinds: ["asset"],
     unavailable: (ctx) => (ctx.capabilities && ctx.capabilities.discovery.length > 0
       ? needs("import.run", "start discovery operations")(ctx)
       : ctx.capabilities?.discoveryUnavailableReason ?? "Eligibility for discovery could not be established."),

@@ -25,6 +25,8 @@ interface ViewStore {
   layoutBusy: boolean;
   /** Incremented when the canvas should fit the whole graph (first layout, explicit re-layout). */
   fitRequest: number;
+  /** Nodes the next fit should frame; empty means the whole graph. */
+  fitTo: string[];
   past: Snapshot[];
   future: Snapshot[];
   graph: GraphReadModel | null;
@@ -132,7 +134,7 @@ export const useGraphView = create<ViewStore>((set, get) => {
       if (seq !== layoutSeq) return; // a newer layout superseded this one
       if (opts.animate) animateTo(target);
       else set((cur) => ({ positions: { ...cur.positions, ...target } }));
-      if (opts.fit) set((cur) => ({ fitRequest: cur.fitRequest + 1 }));
+      if (opts.fit) set((cur) => ({ fitTo: [], fitRequest: cur.fitRequest + 1 }));
       scheduleSave();
     } finally {
       if (seq === layoutSeq) set({ layoutBusy: false });
@@ -141,14 +143,14 @@ export const useGraphView = create<ViewStore>((set, get) => {
 
   return {
     engagementId: null, loaded: false, positions: {}, pinned: [], collapsed: [], viewport: null, direction: "RIGHT",
-    revision: 0, saveState: "saved", layoutBusy: false, fitRequest: 0, past: [], future: [], graph: null, hierarchy: null,
+    revision: 0, saveState: "saved", layoutBusy: false, fitRequest: 0, fitTo: [], past: [], future: [], graph: null, hierarchy: null,
 
     reset: () => {
       if (saveTimer) clearTimeout(saveTimer);
       cancelAnimationFrame(animation);
       layoutSeq++;
       set({ engagementId: null, loaded: false, positions: {}, pinned: [], collapsed: [], viewport: null, direction: "RIGHT", revision: 0,
-        saveState: "saved", layoutBusy: false, past: [], future: [], graph: null, hierarchy: null });
+        saveState: "saved", layoutBusy: false, fitTo: [], past: [], future: [], graph: null, hierarchy: null });
     },
 
     load: async (engagementId) => {
@@ -176,8 +178,16 @@ export const useGraphView = create<ViewStore>((set, get) => {
       const missing = [...ids].filter((id) => !s.positions[id]);
       if (missing.length === 0) return;
       const first = Object.keys(s.positions).length === 0;
-      if (first) await runLayout("all", { animate: false, fit: !s.viewport });
-      else await runLayout(new Set(missing.map((id) => hierarchy.component.get(id)!)), { animate: true, fit: false });
+      if (first) {
+        await runLayout("all", { animate: false, fit: !s.viewport });
+        // A saved viewport may not show this layout at all, so confirm the graph is in view.
+        if (s.viewport) set((cur) => ({ fitTo: [...ids], fitRequest: cur.fitRequest }));
+        return;
+      }
+      await runLayout(new Set(missing.map((id) => hierarchy.component.get(id)!)), { animate: true, fit: false });
+      // Bring what just arrived into view. Without this a newly added target can be laid out
+      // outside the current viewport, which reads as "the canvas cleared itself".
+      set((cur) => ({ fitTo: missing, fitRequest: cur.fitRequest }));
     },
 
     moveNodes: (moves) => {

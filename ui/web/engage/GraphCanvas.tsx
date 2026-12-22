@@ -159,12 +159,19 @@ export function GraphCanvas() {
   // ---- viewport
   const ready = loaded && model.length > 0;
   const fitted = useRef(0);
+  const fitTo = useGraphView((s) => s.fitTo);
   useEffect(() => {
     if (!ready || fitRequest === fitted.current) return;
     fitted.current = fitRequest;
-    const t = setTimeout(() => { void rf.fitView({ padding: 0.06, maxZoom: 1.1, duration: 0 }); }, 60);
+    // Fit the nodes that just arrived when the store names them, otherwise the whole graph.
+    const target = fitTo.length ? fitTo.filter((id) => model.some((n) => n.id === id)).map((id) => ({ id })) : null;
+    const t = setTimeout(() => {
+      void rf.fitView(target && target.length
+        ? { nodes: target, padding: 0.5, maxZoom: 1.1, minZoom: 0.2, duration: 0 }
+        : { padding: 0.06, maxZoom: 1.1, duration: 0 });
+    }, 60);
     return () => clearTimeout(t);
-  }, [ready, fitRequest, rf]);
+  }, [ready, fitRequest, fitTo, rf, model]);
 
   useEffect(() => {
     if (!focusRequest || focusRequest.nodeIds.length === 0) return;

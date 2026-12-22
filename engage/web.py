@@ -17,6 +17,7 @@ from pathlib import Path
 
 from flask import Blueprint, Response, jsonify, request, send_from_directory
 
+from engage import discovery as discovery_service
 from engage import evidence as evidence_service
 from engage import findings as findings_service
 from engage import graph as graph_service
@@ -201,15 +202,15 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     @blueprint.route('/api/capabilities', methods=['GET'])
     @guard
     def capabilities():
-        return ok({
-            # A scan is started from the command line, never from the workspace.
-            'discovery': [],
-            'discoveryUnavailableReason': 'Scanning is started from the command line with --scope. '
-                                          'The workspace imports the results a run writes.',
+        payload = {
+            # Discovery is the one operation that touches the network. It runs the same two-pass
+            # scanner the command line uses, with a closed set of settings.
             'maxArtifactBytes': evidence_service.MAX_ARTIFACT_BYTES,
             'mock': False,
             'scanRuns': True,
-        })
+        }
+        payload.update(discovery_service.discovery_capabilities())
+        return ok(payload)
 
     @blueprint.route('/api/importers', methods=['GET'])
     @guard
@@ -412,6 +413,25 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def cancel_import(engagement_id, import_id):
         return ok(ingest_service.cancel_import(state.ctx, _current_user(state), engagement_id,
                                                import_id), 201)
+
+    # ---------------------------------------------------------------- discovery
+
+    @blueprint.route('/api/engagements/<engagement_id>/discoveries', methods=['GET'])
+    @guard
+    def list_discoveries(engagement_id):
+        return ok(discovery_service.list_discoveries(state.ctx, _current_user(state), engagement_id))
+
+    @blueprint.route('/api/engagements/<engagement_id>/discoveries', methods=['POST'])
+    @guard
+    def start_discovery(engagement_id):
+        return ok(discovery_service.start_discovery(state.ctx, _current_user(state), engagement_id,
+                                                    _json_body()), 201)
+
+    @blueprint.route('/api/engagements/<engagement_id>/discoveries/<job_id>', methods=['GET'])
+    @guard
+    def read_discovery(engagement_id, job_id):
+        return ok(discovery_service.read_discovery(state.ctx, _current_user(state), engagement_id,
+                                                   job_id))
 
     # ---------------------------------------------------------------- view state
 

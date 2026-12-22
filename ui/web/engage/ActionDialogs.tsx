@@ -6,7 +6,7 @@ import {
   DISPOSITIONS, evidenceRelationshipsFor, RELEVANCE_STATES, REMEDIATION_STATES, SEVERITIES, VALIDATION_STATES, VERIFICATION_STATES,
   type Evidence, type Finding, type GraphNode, type Observation, type Remediation, type Severity,
 } from "../../shared/contracts.ts";
-import { api, ApiFailure, type AdvisoryResponse } from "../api.ts";
+import { api, ApiFailure, type AdvisoryResponse, type DiscoveryJob } from "../api.ts";
 import { useApp } from "../app-store.ts";
 import { formatBytes, formatDate, fromDateInput, titleCase, toDateInput } from "../format.ts";
 import { Icon } from "../icons.tsx";
@@ -519,12 +519,80 @@ function Relevance({ nodeId }: { nodeId: string }) {
 
 function Discovery({ nodeId }: { nodeId: string }) {
   const graph = useEngage((s) => s.graph);
+  const engagementId = useEngage((s) => s.engagementId)!;
   const capabilities = useApp((s) => s.capabilities);
   const node = nodeById(graph, nodeId);
+  const operation = capabilities?.discovery?.[0];
+  const config = operation?.configurable?.topPorts;
+  const [topPorts, setTopPorts] = useState(String(config?.default ?? 300));
+  const [udp, setUdp] = useState(false);
+  const [ipv6, setIpv6] = useState(false);
+  const [job, setJob] = useState<DiscoveryJob | null>(null);
+  const submit = useSubmit();
   if (!node) return null;
+
+  const parsedPorts = Number(topPorts);
+  const portError = !Number.isInteger(parsedPorts) ? "Enter a whole number of ports."
+    : parsedPorts < (config?.min ?? 1) || parsedPorts > (config?.max ?? 8367)
+      ? `Choose between ${config?.min ?? 1} and ${config?.max ?? 8367} ports.` : null;
+
+  const start = () => {
+    if (portError) return;
+    void submit.run(async () => {
+      const started = await api.startDiscovery(engagementId, {
+        operationId: operation?.id ?? "nmap-service-discovery", nodeId, topPorts: parsedPorts, udp, ipv6,
+      });
+      setJob(started);
+      toast.ok("Discovery started");
+    });
+  };
+
+  // Poll while the run is going: it completes on the server, not in this dialog.
+  useEffect(() => {
+    if (!job || job.status !== "running") return;
+    const t = setInterval(() => {
+      api.discovery(engagementId, job.id).then((next) => {
+        setJob(next);
+        if (next.status === "complete") void afterWrite();
+      }, () => { /* the next poll retries */ });
+    }, 1500);
+    return () => clearInterval(t);
+  }, [job, engagementId]);
+
+  if (!operation) {
+    return (
+      <Dialog title="Approved discovery" subtitle={`Target ${node.label}`} onClose={close} footer={<Button onClick={close}>Close</Button>}>
+        <div className="kit-banner kit-banner--warn"><Icon name="info" /><span>{capabilities?.discoveryUnavailableReason ?? "No approved discovery operation is available."}</span></div>
+      </Dialog>
+    );
+  }
+
+  const running = job?.status === "running";
   return (
-    <Dialog title="Approved discovery" subtitle={`Target ${node.label}`} onClose={close} footer={<Button onClick={close}>Close</Button>}>
-      <div className="kit-banner kit-banner--warn"><Icon name="info" /><span>{capabilities?.discoveryUnavailableReason ?? "No approved discovery operation is available."}</span></div>
+    <Dialog title="Approved discovery" subtitle={`Target ${node.label} · ${operation.name}`} onClose={close} busy={submit.busy}
+      footer={job ? <Button onClick={close}>Close</Button>
+        : <><Button onClick={close} disabled={submit.busy}>Cancel</Button><Button variant="primary" icon="crosshair" busy={submit.busy} disabledReason={portError} onClick={start}>Start discovery</Button></>}>
+      <div className="kit-stack">
+        {submit.error ? <ErrorBanner error={submit.error} /> : null}
+        <div className="kit-banner"><Icon name="info" /><span>{operation.description}</span></div>
+        {!job ? (
+          <>
+            <Field label="Ports to probe" error={portError} hint={`The most common ${parsedPorts || 0} TCP ports. Between ${config?.min ?? 1} and ${config?.max ?? 8367}.`}>
+              {(p) => <input {...p} type="number" min={config?.min ?? 1} max={config?.max ?? 8367} className="kit-input" value={topPorts} onChange={(e) => setTopPorts(e.target.value)} />}
+            </Field>
+            <label className="kit-check"><input type="checkbox" checked={udp} onChange={(e) => setUdp(e.target.checked)} />Also scan UDP</label>
+            <label className="kit-check"><input type="checkbox" checked={ipv6} onChange={(e) => setIpv6(e.target.checked)} />Allow this IPv6 target</label>
+            <p className="kit-small kit-muted">This runs nmap against the target: open ports first, then version detection and the discovery script category. Nothing is exploited. Results are imported into this engagement and appear on the graph.</p>
+          </>
+        ) : (
+          <div className="kit-stack-sm" role="status" aria-live="polite">
+            <div className="kit-row"><span className="kit-grow">{job.stage}</span><Chip tone={job.status === "complete" ? "resolved" : job.status === "failed" ? "error" : "warn"}>{titleCase(job.status)}</Chip></div>
+            {running ? <p className="kit-small kit-muted">Scanning {job.identifier}. This can take a minute on a large port range.</p> : null}
+            {job.status === "failed" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{job.error?.message ?? "The discovery run failed."}</span></div> : null}
+            {job.status === "complete" ? <div className="kit-banner kit-banner--ok"><Icon name="check" /><span>Discovery finished and its results were imported into this engagement.</span></div> : null}
+          </div>
+        )}
+      </div>
     </Dialog>
   );
 }
