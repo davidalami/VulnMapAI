@@ -1,53 +1,86 @@
 """
-This module provides functionality to build an index of exploits found in the specified directory.
-It will search for Ruby files, parse the exploit's name and description, and save the data to a JSON index file.
+This module provides functionality to build the module index from a Metasploit install.
+
+It walks the exploit and auxiliary module trees, parses each module's name and description,
+and saves them to the JSON index. Exploit paths keep the historical shape without the
+`exploit/` prefix (`unix/ftp/proftpd_modcopy_exec`); auxiliary paths keep theirs
+(`auxiliary/scanner/ssh/ssh_login`), and every entry records its module `type`.
 """
 
 import os
 import re
 import json
+from pathlib import Path
 
 from config import EXPLOITS_DIR, MSF_INDEX_FILE
 
+# Where a Metasploit install keeps its module trees, newest package layout first.
+_MODULE_ROOT_CANDIDATES = (
+    Path('/opt/metasploit-framework/embedded/framework/modules'),
+    Path('/usr/share/metasploit-framework/modules'),
+    Path(EXPLOITS_DIR).parent,
+)
 
-def build_index(exploits_dir=EXPLOITS_DIR) -> None:
+
+def find_modules_root() -> Path:
     """
-    Parses and indexes the Name and Description from Ruby (.rb) exploit files located in the specified directory.
-    Saves the indexed data as a JSON file (`MSF_INDEX_FILE`).
-    The indexing will go through each Ruby file, extract the exploit's name and description, and add this information 
-    to the index, along with the relative path to the exploit.
-    
-    Args:
-        exploits_dir (str): The path to the directory containing the Ruby exploit files. Defaults to `EXPLOITS_DIR` from config.
+    Locates the Metasploit modules directory.
+
     Returns:
-        None
+        Path: The first candidate holding both the exploit and auxiliary trees.
     """
+    override = os.environ.get('MSF_MODULES_DIR')
+    candidates = [Path(override)] if override else list(_MODULE_ROOT_CANDIDATES)
+    for candidate in candidates:
+        if (candidate / 'exploits').is_dir() and (candidate / 'auxiliary').is_dir():
+            return candidate
+    raise FileNotFoundError(
+        'No Metasploit modules directory found; set MSF_MODULES_DIR to the framework modules root.')
+
+
+def build_index(modules_dir=None, output_path=MSF_INDEX_FILE) -> None:
+    """
+    Parses and indexes the name and description of exploit and auxiliary modules.
+
+    Args:
+        modules_dir (str or Path): Framework modules root holding exploits/ and
+            auxiliary/. Detected when omitted.
+        output_path: Where the JSON index is written.
+    """
+    root = Path(modules_dir) if modules_dir else find_modules_root()
     index = []
     name_pattern = re.compile(r"'Name'\s*=>\s*'([^']*)'", re.IGNORECASE)
     description_pattern = re.compile(r"'Description'\s*=>\s*%q\{([^\}]*)\}", re.IGNORECASE | re.DOTALL)
 
-    for foldername, _, filenames in os.walk(exploits_dir):
-        for filename in filenames:
-            if filename.endswith('.rb'):
-                filepath = os.path.join(foldername, filename)
+    for module_type in ('exploit', 'auxiliary'):
+        tree = root / ('exploits' if module_type == 'exploit' else 'auxiliary')
+        for foldername, _, filenames in os.walk(tree):
+            for filename in filenames:
+                if not filename.endswith('.rb'):
+                    continue
+                filepath = Path(foldername) / filename
                 try:
-                    with open(filepath, 'r', encoding='utf-8', errors='ignore') as file:
-                        content = file.read()
-                        name_match = name_pattern.search(content)
-                        description_match = description_pattern.search(content)
-                        if name_match and description_match:
-                            index.append({
-                                'name': name_match.group(1),
-                                'description': description_match.group(1),
-                                'path': os.path.relpath(filepath, exploits_dir).replace(os.path.sep, '/')[:-3] #remove extension
-                            })
-                except Exception as e:
-                    print(f"Error reading {filepath}: {e}")
+                    content = filepath.read_text(encoding='utf-8', errors='ignore')
+                except Exception as error:
+                    print(f"Error reading {filepath}: {error}")
+                    continue
+                name_match = name_pattern.search(content)
+                description_match = description_pattern.search(content)
+                if not (name_match and description_match):
+                    continue
+                relative = filepath.relative_to(root).as_posix()[:-3]  # remove extension
+                if module_type == 'exploit':
+                    relative = relative[len('exploits/'):]
+                index.append({
+                    'name': name_match.group(1),
+                    'description': description_match.group(1),
+                    'path': relative,
+                    'type': module_type,
+                })
 
-    with open(MSF_INDEX_FILE, 'w') as f:
+    with open(output_path, 'w') as f:
         json.dump(index, f)
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     build_index()
-

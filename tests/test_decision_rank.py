@@ -374,6 +374,78 @@ def test_unknown_service_is_not_ranked(monkeypatch):
     assert manager.find_candidate_modules('tcpwrapped', '') == []
 
 
+class _FakeModule:
+    def __init__(self, options):
+        self.options = options
+        self.values = {}
+        self.executed = False
+
+    def __setitem__(self, key, value):
+        self.values[key] = value
+
+    def execute(self, **_kwargs):
+        self.executed = True
+
+
+class _FakeModules:
+    def __init__(self, module):
+        self.module = module
+        self.used = None
+
+    def use(self, kind, name):
+        self.used = (kind, name)
+        return self.module
+
+
+class _FakeClient:
+    def __init__(self, module):
+        self.modules = _FakeModules(module)
+
+
+def _auxiliary_manager(monkeypatch, session_opens):
+    manager = ExploitManager()
+    manager.msf_index = [{
+        'path': 'auxiliary/scanner/ssh/ssh_login',
+        'name': 'SSH Login Module',
+        'description': 'This module will attempt to login to an SSH server.',
+    }]
+    module = _FakeModule({'RHOSTS': None, 'RPORT': None, 'USER_FILE': None, 'PASS_FILE': None})
+    manager._client = _FakeClient(module)
+    monkeypatch.setattr(manager, '_wait_for_success', lambda *_args, **_kwargs: session_opens)
+    return manager, module
+
+
+def test_authorized_auxiliary_module_runs_without_version_confirmation(monkeypatch):
+    # Auxiliary candidacy needs no version text: the ranked candidate is enough, and the
+    # repo wordlists are supplied for login modules. A session is the proof of concept.
+    manager, module = _auxiliary_manager(monkeypatch, session_opens=True)
+
+    outcome = manager.exploit_target(
+        {'host': '10.0.0.5', 'port': 22}, 'SSH', '',
+        ['auxiliary/scanner/ssh/ssh_login'])
+
+    assert [run.path for run in outcome.runs] == ['auxiliary/scanner/ssh/ssh_login']
+    assert outcome.runs[0].session is True
+    assert outcome.proof_of_concept() is not None
+    assert manager._client.modules.used == ('auxiliary', 'scanner/ssh/ssh_login')
+    assert module.values['RHOSTS'] == '10.0.0.5'
+    assert module.values['RPORT'] == 22
+    assert module.values['USER_FILE'].endswith('unix_users.txt')
+    assert module.values['PASS_FILE'].endswith('unix_passwords.txt')
+    assert module.executed
+
+
+def test_authorized_auxiliary_module_without_a_session_is_recorded_not_proven(monkeypatch):
+    manager, _module = _auxiliary_manager(monkeypatch, session_opens=False)
+
+    outcome = manager.exploit_target(
+        {'host': '10.0.0.5', 'port': 22}, 'SSH', '',
+        ['auxiliary/scanner/ssh/ssh_login'])
+
+    assert outcome.runs[0].session is False
+    assert outcome.proof_of_concept() is None
+
+
 def test_manager_ranks_through_the_decision_model(monkeypatch):
     manager = ExploitManager()
     manager.msf_index = INDEX

@@ -160,6 +160,9 @@ class ExploitManagerConstants:
     MSF_TIMEDOUT = "Timed out waiting for MSF service to start!"
     NO_HOST_OPTION = "The module has no host option, so it was not launched."
     NO_SESSION = "The module ran but opened no session."
+    AUXILIARY_PREFIX = "auxiliary/"
+    AUXILIARY_SESSION = "The auxiliary module opened a session."
+    AUXILIARY_NO_SESSION = "The auxiliary module ran but opened no session."
 
 class ScannerConstants:
     """Bounds and names for the two-pass nmap scan. UDP and IPv6 stay off unless the operator asks."""
