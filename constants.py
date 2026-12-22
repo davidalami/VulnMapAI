@@ -160,6 +160,9 @@ class ExploitManagerConstants:
     MSF_TIMEDOUT = "Timed out waiting for MSF service to start!"
     NO_HOST_OPTION = "The module has no host option, so it was not launched."
     NO_SESSION = "The module ran but opened no session."
+    AUXILIARY_PREFIX = "auxiliary/"
+    AUXILIARY_SESSION = "The auxiliary module opened a session."
+    AUXILIARY_NO_SESSION = "The auxiliary module ran but opened no session."
 
 class ScannerConstants:
     """Bounds and names for the two-pass nmap scan. UDP and IPv6 stay off unless the operator asks."""
@@ -170,6 +173,9 @@ class ScannerConstants:
     TIMING = "-T3"
     # TCP connect scan: the same probe the previous one-shot command used, without version detection.
     TCP_SCAN = "-sT"
+    # OS fingerprinting. nmap quits without privileges when this is passed, so pass two adds
+    # it only when the process runs as root (the Docker image does; a desktop shell does not).
+    OS_DETECTION = "-O"
     UDP_SCAN = "-sU"
     DISCOVERY_SCRIPTS = "--script=discovery"
     # nmap's name for a port whose version probes were all answered with a reset. It is a
@@ -186,7 +192,11 @@ class ScannerConstants:
     CHECK_SERVICE_MISMATCH = "Check '{check}' does not apply to service '{service}' on port {port}."
     FOLLOWUP_FAILED = "Follow-up check {check} failed for {host}:{port}; the banner was kept."
     # A follow-up is chosen by one of these names; the scanner builds the nmap arguments.
-    # Brute-force scripts and the vuln category are not entries.
+    # The brute-force entries are request-only: they appear in no SERVICE_CHECKS list, so they
+    # run only when a caller explicitly asks for one (run_followup), never as part of a scan.
+    # The vuln category is not an entry.
+    BRUTE_CHECKS = frozenset({"ftp-brute", "ssh-brute", "mysql-brute"})
+    BRUTE_SCRIPT_TIMEOUT = "180s"
     FOLLOWUP_CHECKS = {
         "http-title": frozenset({"http", "https", "http-proxy", "ssl/http", "http-alt"}),
         "http-headers": frozenset({"http", "https", "http-proxy", "ssl/http", "http-alt"}),
@@ -198,6 +208,9 @@ class ScannerConstants:
         "smb-os-discovery": frozenset({"microsoft-ds", "netbios-ssn"}),
         "smb-security-mode": frozenset({"microsoft-ds", "netbios-ssn"}),
         "smtp-commands": frozenset({"smtp"}),
+        "ftp-brute": frozenset({"ftp"}),
+        "ssh-brute": frozenset({"ssh"}),
+        "mysql-brute": frozenset({"mysql"}),
     }
     SERVICE_CHECKS = {
         "http": ("http-title", "http-headers"),
@@ -238,6 +251,7 @@ class CoverageConstants:
     SCAN_FAILED = "The scan did not finish."
     NO_HOSTS = "The scan reported no hosts."
     PORTS_NOT_PROBED = "Only the first {requested} of {total} listed ports were probed."
+    OS_MATCH = "OS: {name} ({accuracy}% match)."
     CHECKED = "Checked {count} {noun}."
     NO_ADVISORIES = "No advisories were stored."
     STORED_ADVISORIES = "Stored advisories:"

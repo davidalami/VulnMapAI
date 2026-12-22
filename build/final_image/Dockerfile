@@ -15,6 +15,7 @@ COPY webapp ./webapp
 COPY config.py .
 COPY constants.py .
 COPY main.py .
+COPY rebuild_msf_index.py .
 COPY requirements.txt .
 
 # Install Python libraries

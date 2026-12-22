@@ -2,6 +2,7 @@ import multiprocessing
 
 import pytest
 
+from constants import ScannerConstants
 from recon.async_scanner import FollowupRefused, NetworkScanner, ScanFailed
 
 
@@ -218,6 +219,32 @@ def test_pass_two_arguments_add_version_detection_and_a_script_timeout():
     # timed-out host with no port results at all.
     assert '--host-timeout' not in arguments
     assert '--max-retries' in arguments
+
+
+def test_pass_two_arguments_add_os_detection_only_when_privileged(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    monkeypatch.setattr(NetworkScanner, '_privileged', staticmethod(lambda: True))
+    privileged = scanner._scan_arguments('tcp', version_detection=True, ipv6=False)
+    assert '-O' in privileged.split()
+
+    monkeypatch.setattr(NetworkScanner, '_privileged', staticmethod(lambda: False))
+    unprivileged = scanner._scan_arguments('tcp', version_detection=True, ipv6=False)
+    assert '-O' not in unprivileged.split()
+    # nmap quits over an unprivileged -O, so the scan must not fail because of it; UDP
+    # pass two never carries it either.
+    assert '-O' not in scanner._scan_arguments('udp', version_detection=True, ipv6=False).split()
+    assert '-O' not in scanner._scan_arguments('tcp', version_detection=False, ipv6=False).split()
+
+
+def test_os_match_is_attached_to_pass_two_records():
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    xml = (b'<nmaprun><host><address addr="10.0.0.5" addrtype="ipv4"/>'
+           b'<os><osmatch name="Linux 4.15 - 5.6" accuracy="95" line="70000"/></os></host></nmaprun>')
+    scan = _FakeScan({'10.0.0.5': _tcp_host({22: {'state': 'open', 'name': 'ssh'}})}, xml=xml)
+
+    records = scanner._open_ports_from_scan(scan, 'tcp')
+
+    assert records[0]['os'] == {'name': 'Linux 4.15 - 5.6', 'accuracy': '95'}
 
 
 def test_udp_and_ipv6_arguments_stay_off_until_requested():
@@ -524,6 +551,49 @@ def test_followup_runs_an_allowlisted_script_and_returns_its_output(tmp_path, mo
     assert '--script=http-title' in scan.calls[0][2]
     assert '-sV' not in scan.calls[0][2]
     assert (tmp_path / 'nmap-check-10.0.0.5-80-http-title.xml').is_file()
+
+
+def test_brute_followup_runs_with_wordlist_args_and_longer_timeout(tmp_path, monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1, output_dir=tmp_path)
+    scan = _FakeScan({
+        '10.0.0.5': _tcp_host({
+            22: {'state': 'open', 'name': 'ssh', 'script': {'ssh-brute': 'Accounts: admin:admin'}},
+        }),
+    })
+
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    output = scanner.run_followup('ssh-brute', '10.0.0.5', 22, 'ssh')
+
+    assert output == {'ssh-brute': 'Accounts: admin:admin'}
+    arguments = scan.calls[0][2]
+    assert '--script=ssh-brute' in arguments
+    assert 'userdb=' in arguments
+    assert 'passdb=' in arguments
+    assert '180s' in arguments
+    # The 180s script budget must not be undercut by the 120s pass-one host timeout.
+    assert '--host-timeout' not in arguments
+
+
+def test_brute_followup_rejects_a_service_it_does_not_cover():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+
+    with pytest.raises(FollowupRefused, match='does not apply'):
+        scanner.run_followup('ssh-brute', '10.0.0.5', 80, 'http')
+
+
+def test_brute_checks_are_never_selected_automatically():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+
+    for service, port in (('ftp', 21), ('ssh', 22), ('mysql', 3306)):
+        selected = scanner.checks_for_service(service, port)
+        assert not (set(selected) & ScannerConstants.BRUTE_CHECKS)
+    auto = {name for names in ScannerConstants.SERVICE_CHECKS.values() for name in names}
+    assert not (auto & ScannerConstants.BRUTE_CHECKS)
 
 
 def test_named_http_service_selects_title_and_headers():

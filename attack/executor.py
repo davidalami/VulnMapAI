@@ -12,7 +12,7 @@ from attack.actions import (
 )
 from attack.policy import ActionPolicy
 from attack.state import AssessmentState
-from constants import AttackModeConstants, ScannerConstants
+from constants import AttackModeConstants, ExploitManagerConstants, ScannerConstants
 from recon.async_scanner import ScanFailed
 from utils.logger import Logger
 
@@ -261,18 +261,24 @@ class ActionExecutor:
         target = {'host': action.host, 'port': action.port}
 
         # Check the same gate exploit_target applies, so a refusal is explained instead of looking like a
-        # failed exploit: only version-confirmed, authorized candidates are ever launched.
+        # failed exploit: only version-confirmed, authorized candidates are ever launched — plus
+        # auxiliary candidates, whose gate is ranked candidacy plus authorization (no version text
+        # exists to confirm an enumeration or login check against).
         candidates = self.exploit_manager.find_candidate_modules(service, version, cpe=discovery.cpe)
         self.state.record_candidates(action.host, action.port, [
             candidate_record(candidate.path, candidate.version_confirmed, candidate.relevance)
             for candidate in candidates
         ], discovery.protocol)
-        confirmed = {candidate.path for candidate in candidates if candidate.version_confirmed}
-        if action.module not in confirmed:
+        eligible = {
+            candidate.path for candidate in candidates
+            if candidate.version_confirmed
+            or candidate.path.startswith(ExploitManagerConstants.AUXILIARY_PREFIX)
+        }
+        if action.module not in eligible:
             return ExecutionResult([AttackModeConstants.MODULE_NOT_VERSION_CONFIRMED.format(
                 module=action.module, host=action.host, port=action.port)])
 
-        # Pass only the single authorized module: exploit_target re-filters to version-confirmed,
+        # Pass only the single authorized module: exploit_target re-filters to eligible,
         # authorized candidates, so this call can only ever launch the module the operator approved.
         outcome = self.exploit_manager.exploit_target(
             target, service, version, authorized_modules=[action.module], cpe=discovery.cpe)

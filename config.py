@@ -12,5 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 EXPLOITS_DIR = "/usr/share/metasploit-framework/modules/exploits"
 MSF_INDEX_FILE = PROJECT_ROOT / 'resources' / 'msf_index.json'
 COMMON_PORTS = PROJECT_ROOT / 'resources' / 'ports.json'
+BRUTE_USERS_FILE = PROJECT_ROOT / 'resources' / 'wordlists' / 'unix_users.txt'
+BRUTE_PASSWORDS_FILE = PROJECT_ROOT / 'resources' / 'wordlists' / 'unix_passwords.txt'
 REPORT_DIR = PROJECT_ROOT / 'report'
 PROMPTS_FILE = PROJECT_ROOT / 'advising' / 'prompts.yaml'

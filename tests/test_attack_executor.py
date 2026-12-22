@@ -302,6 +302,22 @@ def test_run_refuses_a_module_without_version_confirmation_and_never_calls_metas
     assert any('not a version-confirmed candidate' in line for line in result.lines)
 
 
+def test_run_allows_an_authorized_auxiliary_candidate_without_version_confirmation():
+    aux = 'auxiliary/scanner/ftp/ftp_login'
+    executor, _, manager = build(
+        authorized_modules=[aux],
+        candidates=[ExploitCandidate(path=aux, name='FTP Login Module',
+                                     version_confirmed=False, relevance=1)],
+        runs=[ExploitRun(path=aux, session=True, detail='session opened')],
+    )
+    executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+
+    result = executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=aux))
+
+    assert manager.calls[0]['authorized_modules'] == [aux]
+    assert any('session opened' in line for line in result.lines)
+
+
 def test_run_with_no_session_is_reported_and_is_not_a_proof_of_concept():
     executor, state, _ = build(
         authorized_modules=[MODULE],

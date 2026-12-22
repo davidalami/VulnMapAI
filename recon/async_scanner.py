@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 
 import nmap
 
-from config import COMMON_PORTS
+from config import BRUTE_PASSWORDS_FILE, BRUTE_USERS_FILE, COMMON_PORTS
 from constants import ScannerConstants
 from utils.logger import Logger
 
@@ -149,7 +149,8 @@ class NetworkScanner:
         return False
 
     def _scan_arguments(self, protocol: str, version_detection: bool, ipv6: bool,
-                        scripts: Optional[str] = None) -> str:
+                        scripts: Optional[str] = None, script_timeout: Optional[str] = None,
+                        host_timeout: bool = True) -> str:
         """
         Builds the nmap argument string for one pass or follow-up.
 
@@ -160,6 +161,8 @@ class NetworkScanner:
             version_detection (bool): True for pass two.
             ipv6 (bool): True when this target is IPv6 and IPv6 scanning is enabled.
             scripts (Optional[str]): A `--script=...` argument built by the scanner, or None.
+            script_timeout (Optional[str]): Per-script timeout override (brute-force checks).
+            host_timeout (bool): Whether pass-one style host timeout applies.
 
         Returns:
             str: Arguments for python-nmap. Ports are passed separately.
@@ -169,20 +172,26 @@ class NetworkScanner:
             parts.append(ScannerConstants.IPV6_FLAG)
         parts.append(ScannerConstants.UDP_SCAN if protocol == 'udp' else ScannerConstants.TCP_SCAN)
         parts.append(ScannerConstants.TIMING)
-        if not version_detection:
+        if host_timeout and not version_detection:
             # Pass one gets a host timeout so a dead range cannot stall the scan. Pass two
             # must not have one: version detection across several slow services legitimately
             # takes longer, and nmap then returns a timed-out host with no port results.
+            # Bounded single-script follow-ups (brute checks) opt out too: their script
+            # timeout legitimately exceeds the pass-one host bound.
             parts.append('--host-timeout')
             parts.append(ScannerConstants.HOST_TIMEOUT)
         parts.append('--max-retries')
         parts.append(str(ScannerConstants.MAX_RETRIES))
         if version_detection:
             parts.append('-sV')
+            if protocol == 'tcp' and self._privileged():
+                # OS fingerprinting needs privileges nmap refuses without them (it quits), so
+                # an unprivileged run skips it instead of failing the whole pass.
+                parts.append(ScannerConstants.OS_DETECTION)
         if scripts:
             parts.append(scripts)
             parts.append('--script-timeout')
-            parts.append(ScannerConstants.SCRIPT_TIMEOUT)
+            parts.append(script_timeout or ScannerConstants.SCRIPT_TIMEOUT)
         return ' '.join(parts)
 
     def _scan_nmap(self, hosts: str, ports: str, arguments: str):
@@ -284,7 +293,60 @@ class NetworkScanner:
             cpe = preferred.get((str(port_info.get('host')), port_info.get('protocol'), str(port_info.get('port'))))
             if cpe:
                 port_info['cpe'] = cpe
+        os_matches = self._os_matches(port_scanner)
+        for port_info in found:
+            os_info = os_matches.get(str(port_info.get('host')))
+            if os_info:
+                port_info['os'] = os_info
         return found
+
+    @staticmethod
+    def _privileged() -> bool:
+        """Whether this process can ask nmap for OS fingerprinting (root on POSIX)."""
+        geteuid = getattr(os, 'geteuid', None)
+        return bool(geteuid and geteuid() == 0)
+
+    def _os_matches(self, port_scanner) -> Dict[str, Dict]:
+        """
+        Reads the best OS fingerprint per host from the XML of a finished scan.
+
+        Only present when pass two ran with OS detection (privileged runs). The first
+        <osmatch> element is nmap's best guess, with its accuracy.
+
+        Args:
+            port_scanner: The finished scan, with its XML still available.
+
+        Returns:
+            dict: Host address to {'name': ..., 'accuracy': ...}. Empty when the XML is
+            unavailable or carries no OS match.
+        """
+        try:
+            output = port_scanner.get_nmap_last_output()
+        except Exception:
+            return {}
+        if not output:
+            return {}
+        try:
+            root = ET.fromstring(output)
+        except ET.ParseError:
+            return {}
+        matches = {}
+        for host_el in root.iter('host'):
+            addr_el = host_el.find("address[@type='ipv4']")
+            if addr_el is None:
+                addr_el = host_el.find("address[@type='ipv6']")
+            if addr_el is None:
+                addr_el = host_el.find('address')
+            if addr_el is None or not addr_el.get('addr'):
+                continue
+            os_el = host_el.find('os/osmatch')
+            if os_el is None or not os_el.get('name'):
+                continue
+            matches[addr_el.get('addr')] = {
+                'name': os_el.get('name'),
+                'accuracy': os_el.get('accuracy') or '',
+            }
+        return matches
 
     def _preferred_cpes(self, port_scanner) -> Dict[tuple, str]:
         """
@@ -735,11 +797,25 @@ class NetworkScanner:
         if ipv6 and not self.ipv6:
             raise FollowupRefused(ScannerConstants.IPV6_REQUIRED)
 
+        scripts = '--script={}'.format(check)
+        script_timeout = None
+        host_timeout = True
+        if check in ScannerConstants.BRUTE_CHECKS:
+            # Request-only credential checks: the wordlists are fixed repo files, the caller
+            # supplies neither paths nor arguments, and the longer timeout bounds the run.
+            # The pass-one host timeout would kill the host before that script budget is
+            # spent, so this bounded one-port run opts out of it.
+            scripts += ' --script-args userdb={},passdb={}'.format(
+                BRUTE_USERS_FILE, BRUTE_PASSWORDS_FILE)
+            script_timeout = ScannerConstants.BRUTE_SCRIPT_TIMEOUT
+            host_timeout = False
         arguments = self._scan_arguments(
             protocol,
             version_detection=False,
             ipv6=ipv6 and self.ipv6,
-            scripts='--script={}'.format(check),
+            scripts=scripts,
+            script_timeout=script_timeout,
+            host_timeout=host_timeout,
         )
         port_scanner = self._scan_nmap(str(host), str(port_number), arguments)
         filename = ScannerConstants.FOLLOWUP_XML.format(
