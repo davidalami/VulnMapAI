@@ -179,6 +179,10 @@ class NetworkScanner:
         parts.append(str(ScannerConstants.MAX_RETRIES))
         if version_detection:
             parts.append('-sV')
+            if protocol == 'tcp' and self._privileged():
+                # OS fingerprinting needs privileges nmap refuses without them (it quits), so
+                # an unprivileged run skips it instead of failing the whole pass.
+                parts.append(ScannerConstants.OS_DETECTION)
         if scripts:
             parts.append(scripts)
             parts.append('--script-timeout')
@@ -284,7 +288,60 @@ class NetworkScanner:
             cpe = preferred.get((str(port_info.get('host')), port_info.get('protocol'), str(port_info.get('port'))))
             if cpe:
                 port_info['cpe'] = cpe
+        os_matches = self._os_matches(port_scanner)
+        for port_info in found:
+            os_info = os_matches.get(str(port_info.get('host')))
+            if os_info:
+                port_info['os'] = os_info
         return found
+
+    @staticmethod
+    def _privileged() -> bool:
+        """Whether this process can ask nmap for OS fingerprinting (root on POSIX)."""
+        geteuid = getattr(os, 'geteuid', None)
+        return bool(geteuid and geteuid() == 0)
+
+    def _os_matches(self, port_scanner) -> Dict[str, Dict]:
+        """
+        Reads the best OS fingerprint per host from the XML of a finished scan.
+
+        Only present when pass two ran with OS detection (privileged runs). The first
+        <osmatch> element is nmap's best guess, with its accuracy.
+
+        Args:
+            port_scanner: The finished scan, with its XML still available.
+
+        Returns:
+            dict: Host address to {'name': ..., 'accuracy': ...}. Empty when the XML is
+            unavailable or carries no OS match.
+        """
+        try:
+            output = port_scanner.get_nmap_last_output()
+        except Exception:
+            return {}
+        if not output:
+            return {}
+        try:
+            root = ET.fromstring(output)
+        except ET.ParseError:
+            return {}
+        matches = {}
+        for host_el in root.iter('host'):
+            addr_el = host_el.find("address[@type='ipv4']")
+            if addr_el is None:
+                addr_el = host_el.find("address[@type='ipv6']")
+            if addr_el is None:
+                addr_el = host_el.find('address')
+            if addr_el is None or not addr_el.get('addr'):
+                continue
+            os_el = host_el.find('os/osmatch')
+            if os_el is None or not os_el.get('name'):
+                continue
+            matches[addr_el.get('addr')] = {
+                'name': os_el.get('name'),
+                'accuracy': os_el.get('accuracy') or '',
+            }
+        return matches
 
     def _preferred_cpes(self, port_scanner) -> Dict[tuple, str]:
         """

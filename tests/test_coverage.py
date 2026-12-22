@@ -49,6 +49,27 @@ def test_summary_is_written_from_coverage_rows_and_stored_advisories():
     assert 'missing' not in summary
 
 
+def test_summary_names_the_os_when_pass_two_fingerprinted_it():
+    coverage = [{
+        'host': '10.0.0.5',
+        'ports_requested': 20,
+        'protocols': ['tcp'],
+        'ports_open': [{'port': 22, 'protocol': 'tcp'}],
+        'os': {'name': 'Linux 4.15 - 5.6', 'accuracy': '95'},
+        'services': [{
+            'port': 22,
+            'protocol': 'tcp',
+            'advisory_lookup': 'ran',
+            'advisory_reason': '',
+            'ranking': DecisionRankConstants.METHOD_HEURISTIC,
+        }],
+    }]
+
+    summary = scan_summary(coverage, {}, 'completed')
+
+    assert 'OS: Linux 4.15 - 5.6 (95% match).' in summary
+
+
 def test_an_open_port_without_a_finished_service_is_not_reported_as_closed():
     summary = scan_summary([{
         'host': '10.0.0.5',

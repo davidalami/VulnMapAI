@@ -170,6 +170,9 @@ class ScannerConstants:
     TIMING = "-T3"
     # TCP connect scan: the same probe the previous one-shot command used, without version detection.
     TCP_SCAN = "-sT"
+    # OS fingerprinting. nmap quits without privileges when this is passed, so pass two adds
+    # it only when the process runs as root (the Docker image does; a desktop shell does not).
+    OS_DETECTION = "-O"
     UDP_SCAN = "-sU"
     DISCOVERY_SCRIPTS = "--script=discovery"
     # nmap's name for a port whose version probes were all answered with a reset. It is a
@@ -238,6 +241,7 @@ class CoverageConstants:
     SCAN_FAILED = "The scan did not finish."
     NO_HOSTS = "The scan reported no hosts."
     PORTS_NOT_PROBED = "Only the first {requested} of {total} listed ports were probed."
+    OS_MATCH = "OS: {name} ({accuracy}% match)."
     CHECKED = "Checked {count} {noun}."
     NO_ADVISORIES = "No advisories were stored."
     STORED_ADVISORIES = "Stored advisories:"

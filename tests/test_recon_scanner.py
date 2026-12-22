@@ -220,6 +220,32 @@ def test_pass_two_arguments_add_version_detection_and_a_script_timeout():
     assert '--max-retries' in arguments
 
 
+def test_pass_two_arguments_add_os_detection_only_when_privileged(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    monkeypatch.setattr(NetworkScanner, '_privileged', staticmethod(lambda: True))
+    privileged = scanner._scan_arguments('tcp', version_detection=True, ipv6=False)
+    assert '-O' in privileged.split()
+
+    monkeypatch.setattr(NetworkScanner, '_privileged', staticmethod(lambda: False))
+    unprivileged = scanner._scan_arguments('tcp', version_detection=True, ipv6=False)
+    assert '-O' not in unprivileged.split()
+    # nmap quits over an unprivileged -O, so the scan must not fail because of it; UDP
+    # pass two never carries it either.
+    assert '-O' not in scanner._scan_arguments('udp', version_detection=True, ipv6=False).split()
+    assert '-O' not in scanner._scan_arguments('tcp', version_detection=False, ipv6=False).split()
+
+
+def test_os_match_is_attached_to_pass_two_records():
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    xml = (b'<nmaprun><host><address addr="10.0.0.5" addrtype="ipv4"/>'
+           b'<os><osmatch name="Linux 4.15 - 5.6" accuracy="95" line="70000"/></os></host></nmaprun>')
+    scan = _FakeScan({'10.0.0.5': _tcp_host({22: {'state': 'open', 'name': 'ssh'}})}, xml=xml)
+
+    records = scanner._open_ports_from_scan(scan, 'tcp')
+
+    assert records[0]['os'] == {'name': 'Linux 4.15 - 5.6', 'accuracy': '95'}
+
+
 def test_udp_and_ipv6_arguments_stay_off_until_requested():
     scanner = NetworkScanner(['10.0.0.5'], 5)
     assert scanner.udp is False

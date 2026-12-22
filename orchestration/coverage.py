@@ -152,6 +152,10 @@ def _host_lines(row):
     if opened:
         open_text = ", ".join(_port_label(item) for item in opened)
         lines = ["{}: requested {} {} ports; open {}.".format(host, requested, protocol_text, open_text)]
+        os_info = row.get("os")
+        if isinstance(os_info, dict) and os_info.get("name"):
+            lines.append(CoverageConstants.OS_MATCH.format(
+                name=os_info["name"], accuracy=os_info.get("accuracy") or "?"))
         lines.extend(_slice_note(requested))
     else:
         lines = [
