@@ -10,6 +10,7 @@ from attack.actions import (
 )
 from attack.policy import ActionPolicy, Decision
 from attack.scope import TargetScope
+from constants import AttackModeConstants
 
 SCOPE = TargetScope.parse(['10.10.10.0/24'])
 IN_SCOPE = '10.10.10.5'
@@ -111,6 +112,18 @@ def test_module_named_only_by_the_model_is_refused():
     decision = p.evaluate(run(IN_SCOPE, module=MODULE))
     assert not decision.allowed
     assert "not authorized" in decision.reason
+
+
+def test_authorize_all_modules_allows_any_named_module():
+    decision = policy(authorize_all_modules=True).evaluate(
+        run(IN_SCOPE, module='auxiliary/scanner/ssh/ssh_login'))
+    assert decision.allowed
+    assert decision.needs_confirmation
+
+
+def test_authorize_all_modules_describe_authorization():
+    lines = policy(authorize_all_modules=True).describe_authorization()
+    assert AttackModeConstants.AUTHORIZE_ALL_MODULES in lines
 
 
 def test_authorized_module_still_requires_per_run_confirmation():

@@ -33,7 +33,8 @@ def _ipv6_scope_error(scope, ipv6):
     return None
 
 
-def run_batch(scope_entries, top_ports, authorized_modules, serve, udp=False, ipv6=False):
+def run_batch(scope_entries, top_ports, authorized_modules, serve, authorize_all_modules=False,
+              udp=False, ipv6=False):
     """
     Runs one batch scan and, by default, leaves the report viewer up.
 
@@ -61,7 +62,9 @@ def run_batch(scope_entries, top_ports, authorized_modules, serve, udp=False, ip
         print('Error: {}'.format(ipv6_error))
         return 2
 
-    pentester = PenetrationTester(scope, top_ports, authorized_modules, udp=udp, ipv6=ipv6)
+    pentester = PenetrationTester(
+        scope, top_ports, authorized_modules, authorize_all_modules=authorize_all_modules,
+        udp=udp, ipv6=ipv6)
     try:
         pentester.scan_and_report()
     except KeyboardInterrupt:
@@ -106,7 +109,7 @@ def run_serve(run_id=None):
 
 
 def build_interactive_session(scope_entries, top_ports, authorized_modules, auto_approve=False,
-                             udp=False, ipv6=False):
+                             authorize_all_modules=False, udp=False, ipv6=False):
     """
     Assembles the interactive attack mode from operator-supplied scope and authorizations.
 
@@ -125,7 +128,8 @@ def build_interactive_session(scope_entries, top_ports, authorized_modules, auto
         ScopeError: If the scope is missing or not parseable.
     """
     scope = TargetScope.parse(scope_entries)
-    policy = ActionPolicy(scope, authorized_modules, auto_approve=auto_approve)
+    policy = ActionPolicy(scope, authorized_modules, auto_approve=auto_approve,
+                          authorize_all_modules=authorize_all_modules)
     state = AssessmentState(scope_description=scope.describe())
 
     def scanner_factory(host, port_count):
@@ -138,7 +142,7 @@ def build_interactive_session(scope_entries, top_ports, authorized_modules, auto
 
 
 def run_interactive_mode(scope_entries, top_ports, authorized_modules, auto_approve=False,
-                        udp=False, ipv6=False):
+                        authorize_all_modules=False, udp=False, ipv6=False):
     """
     Runs interactive attack mode, turning scope/config errors into a clean exit message.
 
@@ -158,7 +162,8 @@ def run_interactive_mode(scope_entries, top_ports, authorized_modules, auto_appr
             print('Error: {}'.format(ipv6_error))
             return 2
         session = build_interactive_session(
-            scope_entries, top_ports, authorized_modules, auto_approve, udp=udp, ipv6=ipv6)
+            scope_entries, top_ports, authorized_modules, auto_approve,
+            authorize_all_modules=authorize_all_modules, udp=udp, ipv6=ipv6)
     except ScopeError as error:
         print('Error: {}'.format(error))
         return 2
@@ -182,15 +187,19 @@ def build_parser():
     # Accepted only so an old positional invocation can name --scope in the error.
     parser.add_argument('targets', nargs='*', help=argparse.SUPPRESS)
     parser.add_argument('-p', '--top_ports', type=int, default=300, help='Number of most common ports to scan.')
-    parser.add_argument('--authorize-module', action='append', dest='authorized_modules', metavar='MODULE_PATH',
+    parser.add_argument('--authorize-module', action='append', dest='authorized_modules',
+                        default=None, metavar='MODULE_PATH',
                         help='Authorize a Metasploit module path for active exploitation (repeatable).')
+    parser.add_argument('--authorize-all-modules', action='store_true', dest='authorize_all_modules',
+                        help='Authorize every ranked candidate that is version-confirmed or an auxiliary. '
+                             'Cannot be combined with --authorize-module.')
     parser.add_argument('--interactive', action='store_true',
                         help='Start the natural-language interactive assessment loop instead of a batch scan.')
     parser.add_argument('--scope', action='append', dest='scope', metavar='CIDR',
                         help='Authorized target scope, e.g. 10.10.10.0/24 (repeatable). IPs and CIDRs only.')
     parser.add_argument('--auto-approve', action='store_true', dest='auto_approve',
                         help='In interactive mode, run in-scope actions without asking for confirmation. '
-                             'The target scope and --authorize-module allowlist are still enforced.')
+                             'The target scope and module authorization flags are still enforced.')
     parser.add_argument('--no-serve', action='store_true', dest='no_serve',
                         help='Write the batch scan and exit. By default the report viewer stays up on port 1337.')
     parser.add_argument('--udp', action='store_true',
@@ -218,6 +227,11 @@ def run(argv=None):
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.authorized_modules is None:
+        args.authorized_modules = []
+
+    if args.authorize_all_modules and args.authorized_modules:
+        parser.error(CompareConstants.AUTHORIZE_ALL_CONFLICTS)
 
     if args.top_ports < 1:
         parser.error('top_ports must be a positive integer.')
@@ -235,7 +249,7 @@ def run(argv=None):
             parser.error(CompareConstants.SERVE_NO_INTERACTIVE)
         if args.no_serve:
             parser.error(CompareConstants.SERVE_NO_NO_SERVE)
-        if args.authorized_modules:
+        if args.authorized_modules or args.authorize_all_modules:
             parser.error(CompareConstants.SERVE_NO_MODULES)
         if args.udp or args.ipv6:
             parser.error(CompareConstants.SERVE_NO_SCAN_FLAGS)
@@ -248,11 +262,11 @@ def run(argv=None):
     if args.interactive:
         return run_interactive_mode(
             args.scope, args.top_ports, args.authorized_modules, args.auto_approve,
-            udp=args.udp, ipv6=args.ipv6)
+            authorize_all_modules=args.authorize_all_modules, udp=args.udp, ipv6=args.ipv6)
 
     return run_batch(
         args.scope, args.top_ports, args.authorized_modules, serve=not args.no_serve,
-        udp=args.udp, ipv6=args.ipv6)
+        authorize_all_modules=args.authorize_all_modules, udp=args.udp, ipv6=args.ipv6)
 
 
 if __name__ == '__main__':

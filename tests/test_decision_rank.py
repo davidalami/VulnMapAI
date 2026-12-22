@@ -2,7 +2,14 @@ import pytest
 
 from constants import DecisionRankConstants
 from exploit.decision import DecisionRankError, accepted_ranking
-from exploit.metasploit import ExploitManager, _derive_lhost, _preferred_payloads, rank_modules, rank_modules_with_method
+from exploit.metasploit import (
+    ExploitCandidate,
+    ExploitManager,
+    _derive_lhost,
+    _preferred_payloads,
+    rank_modules,
+    rank_modules_with_method,
+)
 
 
 INDEX = [
@@ -432,6 +439,26 @@ def _auxiliary_manager(monkeypatch, session_opens):
     monkeypatch.setattr(manager, '_wait_for_auxiliary',
                         lambda *_args, **_kwargs: session_opens)
     return manager, module
+
+
+def test_authorize_all_modules_runs_every_eligible_candidate(monkeypatch):
+    manager = ExploitManager()
+    candidates = [
+        ExploitCandidate(path='unix/ftp/confirmed', name='FTP', version_confirmed=True, relevance=0.9),
+        ExploitCandidate(path='unix/ftp/unconfirmed', name='FTP', version_confirmed=False,
+                         relevance=0.8),
+        ExploitCandidate(path='auxiliary/scanner/ssh/ssh_login', name='SSH login',
+                         version_confirmed=False, relevance=0.7),
+    ]
+    monkeypatch.setattr(manager, '_rank_service', lambda *args, **kwargs: (candidates, 'none'))
+    launched = []
+    monkeypatch.setattr(manager, 'apply_exploits',
+                        lambda modules, _target: launched.extend(modules) or [])
+
+    manager.exploit_target({'host': '10.0.0.5', 'port': 21}, 'FTP', '1.0',
+                           authorize_all_modules=True)
+
+    assert set(launched) == {'unix/ftp/confirmed', 'auxiliary/scanner/ssh/ssh_login'}
 
 
 def test_authorized_auxiliary_module_runs_without_version_confirmation(monkeypatch):

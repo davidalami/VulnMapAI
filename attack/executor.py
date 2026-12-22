@@ -31,7 +31,8 @@ class ExploitManager(Protocol):
         """Returns ranked candidates for a service."""
 
     def exploit_target(self, target: dict, product: str, version: str,
-                       authorized_modules: Optional[List[str]] = None, cpe: str = ""):
+                       authorized_modules: Optional[List[str]] = None, cpe: str = "",
+                       authorize_all_modules: bool = False):
         """Runs authorized modules, or returns an outcome holding only candidates."""
 
 

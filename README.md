@@ -80,11 +80,12 @@ Two passes, so you never guess module paths:
    ```
    python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500
    ```
-2. **Authorize:** copy a candidate's path (shown as `module/path [version-confirmed]`) and re-run to execute it (repeatable):
+2. **Authorize:** copy a candidate's path (shown as `module/path [version-confirmed]`) and re-run to execute it (repeatable), or authorize every eligible ranked candidate at once:
    ```
    python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500 --authorize-module unix/ftp/proftpd_modcopy_exec
+   python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500 --authorize-all-modules
    ```
-Only version-confirmed, allowlisted modules are executed.
+Only version-confirmed exploits and ranked auxiliaries are executed. `--authorize-all-modules` cannot be combined with `--authorize-module`.
 
 #### Accessing the report
 Once the scanning process completes, the web application powered by Flask becomes accessible.
