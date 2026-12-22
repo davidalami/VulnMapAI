@@ -385,6 +385,7 @@ class _FakeModule:
 
     def execute(self, **_kwargs):
         self.executed = True
+        return {'job_id': 7}
 
 
 class _FakeModules:
@@ -411,7 +412,8 @@ def _auxiliary_manager(monkeypatch, session_opens):
     }]
     module = _FakeModule({'RHOSTS': None, 'RPORT': None, 'USER_FILE': None, 'PASS_FILE': None})
     manager._client = _FakeClient(module)
-    monkeypatch.setattr(manager, '_wait_for_success', lambda *_args, **_kwargs: session_opens)
+    monkeypatch.setattr(manager, '_wait_for_auxiliary',
+                        lambda *_args, **_kwargs: session_opens)
     return manager, module
 
 
@@ -461,6 +463,28 @@ def test_wait_for_success_ignores_sessions_opened_before_the_run():
 
     assert manager._wait_for_success(retries=1, delay=0, known_sessions={'1'}) is False
     assert manager._wait_for_success(retries=1, delay=0, known_sessions=set()) is True
+
+
+def test_wait_for_auxiliary_stops_when_the_job_finishes_without_a_session():
+    # A scanner module opens no session: the wait ends when its job leaves the list,
+    # not after a fixed timeout, and a session appearing mid-job ends it successfully.
+    manager = ExploitManager()
+    manager._client = _FakeClient(_FakeModule({}))
+    polls = {'count': 0}
+
+    def job_running(_job_id):
+        polls['count'] += 1
+        return polls['count'] < 2
+
+    manager._job_running = job_running
+    manager._session_ids = lambda: set()
+    assert manager._wait_for_auxiliary(7, set(), timeout=30, delay=0) is False
+    assert polls['count'] >= 2
+
+    manager._session_ids = lambda: {'3'}
+    assert manager._wait_for_auxiliary(7, set(), timeout=30, delay=0) is True
+    # A session that predates the run still does not count.
+    assert manager._wait_for_auxiliary(7, {'3'}, timeout=0, delay=0) is False
 
 
 def test_manager_ranks_through_the_decision_model(monkeypatch):
