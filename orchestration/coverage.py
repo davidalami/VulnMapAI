@@ -8,7 +8,10 @@ summary is written from those rows and from the advisories that were stored.
 """
 
 import ipaddress
+import json
+from pathlib import Path
 
+from config import COMMON_PORTS
 from constants import CoverageConstants, DecisionRankConstants, PenetrationTesterConstants, RetrievalConstants
 
 _SKIPPED_REASONS = frozenset({
@@ -110,6 +113,27 @@ def scan_summary(coverage, advisories, status):
     return "\n".join(lines)
 
 
+def _slice_note(requested):
+    """
+    Notes when only a top slice of the listed ports was probed.
+
+    Args:
+        requested: Ports requested for this host, from the coverage row.
+
+    Returns:
+        list: The note line, or empty when the full listed set was requested.
+    """
+    if not isinstance(requested, int) or requested <= 0:
+        return []
+    try:
+        total = len(json.loads(Path(COMMON_PORTS).read_text()))
+    except Exception:
+        return []
+    if requested < total:
+        return [CoverageConstants.PORTS_NOT_PROBED.format(requested=requested, total=total)]
+    return []
+
+
 def _host_lines(row):
     """
     Describes one coverage row.
@@ -128,11 +152,13 @@ def _host_lines(row):
     if opened:
         open_text = ", ".join(_port_label(item) for item in opened)
         lines = ["{}: requested {} {} ports; open {}.".format(host, requested, protocol_text, open_text)]
+        lines.extend(_slice_note(requested))
     else:
         lines = [
             "{}: requested {} {} ports; no open ports. Advisory lookup and ranking did not run.".format(
                 host, requested, protocol_text)
         ]
+        lines.extend(_slice_note(requested))
         return lines
 
     services = row.get("services") if isinstance(row.get("services"), list) else []

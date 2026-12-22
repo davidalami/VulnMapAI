@@ -178,6 +178,7 @@ class ScannerConstants:
     IPV6_FLAG = "-6"
     PASS1_XML = "nmap-pass1-{protocol}-{target}-{start}-{end}.xml"
     PASS2_XML = "nmap-pass2-{protocol}-{host}.xml"
+    PASS2_PORT_XML = "nmap-pass2-{protocol}-{host}-{port}.xml"
     FOLLOWUP_XML = "nmap-check-{host}-{port}-{check}.xml"
     IPV6_REQUIRED = "IPv6 targets need --ipv6."
     UNKNOWN_CHECK = "'{check}' is not an allowlisted follow-up check."
@@ -236,6 +237,7 @@ class CoverageConstants:
 
     SCAN_FAILED = "The scan did not finish."
     NO_HOSTS = "The scan reported no hosts."
+    PORTS_NOT_PROBED = "Only the first {requested} of {total} listed ports were probed."
     CHECKED = "Checked {count} {noun}."
     NO_ADVISORIES = "No advisories were stored."
     STORED_ADVISORIES = "Stored advisories:"

@@ -213,7 +213,10 @@ def test_pass_two_arguments_add_version_detection_and_a_script_timeout():
     assert '-sV' in arguments
     assert '--script=discovery' in arguments
     assert '--script-timeout' in arguments
-    assert '--host-timeout' in arguments
+    # No host timeout on pass two: version detection across several slow services
+    # legitimately takes longer than the pass-one bound, and nmap then returns a
+    # timed-out host with no port results at all.
+    assert '--host-timeout' not in arguments
     assert '--max-retries' in arguments
 
 
@@ -337,7 +340,8 @@ def test_pass_two_tcpwrapped_port_keeps_the_pass_one_service_name(monkeypatch):
         pass_one_records=[{'host': '10.0.0.5', 'port': 21, 'protocol': 'tcp', 'name': 'ftp'}],
     )
 
-    assert len(scan.calls) == 2
+    # Whole-batch retry, then the per-port recovery probe, then the pass-one fallback.
+    assert len(scan.calls) == 3
     assert found[0]['name'] == 'ftp'
     assert found[0]['unverified'] is True
 
@@ -350,7 +354,9 @@ def test_pass_two_keeps_the_first_xml_when_the_retry_is_discarded(tmp_path, monk
         {'10.0.0.5': _tcp_host({21: {'state': 'open', 'name': 'tcpwrapped'}})}, xml=b'<first/>')
     retry = _FakeScan(
         {'10.0.0.5': _tcp_host({21: {'state': 'open', 'name': 'tcpwrapped'}})}, xml=b'<second/>')
-    scans = [wrapped, retry]
+    per_port = _FakeScan(
+        {'10.0.0.5': _tcp_host({21: {'state': 'open', 'name': 'tcpwrapped'}})}, xml=b'<third/>')
+    scans = [wrapped, retry, per_port]
 
     def fake_scan(hosts, ports, arguments):
         return scans.pop(0)
@@ -360,6 +366,32 @@ def test_pass_two_keeps_the_first_xml_when_the_retry_is_discarded(tmp_path, monk
     scanner._pass_two_host('10.0.0.5', [21], 'tcp', ipv6=False)
 
     assert (tmp_path / 'nmap-pass2-tcp-10.0.0.5.xml').read_bytes() == b'<first/>'
+
+
+def test_pass_two_recovers_per_port_when_the_batch_returns_nothing(monkeypatch):
+    # nmap can give up on a host mid-scan and return no port elements at all. That is a
+    # failed fingerprint, not an empty host: retry the ports one at a time before
+    # backfilling bare records.
+    scanner = NetworkScanner(['10.0.0.5'], 5)
+    empty = _FakeScan({'10.0.0.5': _tcp_host({})})
+    by_port = {
+        '21': _FakeScan({'10.0.0.5': _tcp_host({
+            21: {'state': 'open', 'name': 'ftp', 'product': 'FileZilla ftpd'}})}),
+        '80': _FakeScan({'10.0.0.5': _tcp_host({
+            80: {'state': 'open', 'name': 'http', 'product': 'Microsoft IIS httpd', 'version': '10.0'}})}),
+    }
+    calls = []
+
+    def fake_scan(hosts, ports, arguments):
+        calls.append(ports)
+        return by_port.get(ports, empty)
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    found = scanner._pass_two_host('10.0.0.5', [21, 80], 'tcp', ipv6=False)
+
+    assert calls == ['21,80', '21,80', '21', '80']
+    assert {item['name'] for item in found} == {'ftp', 'http'}
 
 
 def test_pass_two_keeps_a_port_the_version_scan_omitted(monkeypatch):
@@ -374,7 +406,7 @@ def test_pass_two_keeps_a_port_the_version_scan_omitted(monkeypatch):
 
     found = scanner._pass_two_host('10.0.0.5', [443], 'tcp', ipv6=False)
 
-    assert found == [{'host': '10.0.0.5', 'protocol': 'tcp', 'port': 443}]
+    assert found == [{'host': '10.0.0.5', 'protocol': 'tcp', 'port': 443, 'unverified': True}]
 
 
 def test_xml_is_not_written_without_a_run_directory(tmp_path, monkeypatch):

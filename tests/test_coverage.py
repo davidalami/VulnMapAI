@@ -63,6 +63,18 @@ def test_an_open_port_without_a_finished_service_is_not_reported_as_closed():
     assert '80/tcp: advisory lookup and ranking did not finish.' in summary
 
 
+def test_summary_notes_ports_beyond_the_requested_top_slice():
+    summary = scan_summary([{
+        'host': '10.0.0.5',
+        'ports_requested': 500,
+        'protocols': ['tcp'],
+        'ports_open': [{'port': 80, 'protocol': 'tcp'}],
+        'services': [],
+    }], {}, 'completed')
+
+    assert 'Only the first 500 of 8368 listed ports were probed.' in summary
+
+
 def test_only_single_addresses_are_requested_hosts():
     scope = TargetScope.parse(['10.0.0.5', '10.0.0.0/24', 'fd00::1'])
     assert requested_hosts(scope) == ['10.0.0.5', 'fd00::1']

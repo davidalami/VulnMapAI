@@ -169,8 +169,12 @@ class NetworkScanner:
             parts.append(ScannerConstants.IPV6_FLAG)
         parts.append(ScannerConstants.UDP_SCAN if protocol == 'udp' else ScannerConstants.TCP_SCAN)
         parts.append(ScannerConstants.TIMING)
-        parts.append('--host-timeout')
-        parts.append(ScannerConstants.HOST_TIMEOUT)
+        if not version_detection:
+            # Pass one gets a host timeout so a dead range cannot stall the scan. Pass two
+            # must not have one: version detection across several slow services legitimately
+            # takes longer, and nmap then returns a timed-out host with no port results.
+            parts.append('--host-timeout')
+            parts.append(ScannerConstants.HOST_TIMEOUT)
         parts.append('--max-retries')
         parts.append(str(ScannerConstants.MAX_RETRIES))
         if version_detection:
@@ -569,6 +573,25 @@ class NetworkScanner:
         """
         return record.get('name') == ScannerConstants.UNIDENTIFIED_SERVICE and not record.get('product')
 
+    @staticmethod
+    def _has_identity(record: Dict) -> bool:
+        """
+        Reports whether a pass-two record names a fingerprinted service.
+
+        A product counts even when nmap left the service name at tcpwrapped; a bare
+        open-port record (no name at all) and a product-less tcpwrapped record do not.
+
+        Args:
+            record (dict): One extracted port record.
+
+        Returns:
+            bool: True when the record carries a service identity.
+        """
+        if record.get('product'):
+            return True
+        name = record.get('name')
+        return bool(name) and name != ScannerConstants.UNIDENTIFIED_SERVICE
+
     def _pass_two_host(self, host: str, ports: List[int], protocol: str, ipv6: bool,
                        pass_one_records=None) -> List[Dict]:
         """
@@ -600,21 +623,38 @@ class NetworkScanner:
         self._save_xml(filename, port_scanner)
 
         found = self._open_ports_from_scan(port_scanner, protocol)
-        if found and all(self._is_unidentified(item) for item in found):
+        if not any(self._has_identity(item) for item in found):
+            # Nothing fingerprinted: either every port came back tcpwrapped, or nmap gave
+            # up on the host and returned no port elements at all. Both are probe failures,
+            # not an empty host, so retry before believing them.
             self.logger.warning(
-                f'Pass two for {host} returned tcpwrapped for every port; retrying version detection once.')
+                f'Pass two for {host} identified no services; retrying version detection once.')
             retry_scanner = self._scan_nmap(host, port_list, arguments)
             retry_found = self._open_ports_from_scan(retry_scanner, protocol)
-            if any(not self._is_unidentified(item) for item in retry_found):
+            if any(self._has_identity(item) for item in retry_found):
                 # Only the selected attempt replaces the saved XML, so the raw artifact
                 # always supports the results the report was built from.
                 self._save_xml(filename, retry_scanner)
                 found = retry_found
+        if not any(self._has_identity(item) for item in found):
+            self.logger.warning(
+                f'Pass two for {host} still identified no services; retrying ports individually.')
+            recovered = []
+            for port in ports:
+                single_scanner = self._scan_nmap(host, str(port), arguments)
+                self._save_xml(
+                    ScannerConstants.PASS2_PORT_XML.format(
+                        protocol=protocol, host=_safe_filename(host), port=port),
+                    single_scanner,
+                )
+                recovered.extend(self._open_ports_from_scan(single_scanner, protocol))
+            if any(self._has_identity(item) for item in recovered):
+                found = recovered
         seen = {(item['host'], item['port'], item['protocol']) for item in found}
         for port in ports:
             key = (host, port, protocol)
             if key not in seen:
-                found.append({'host': host, 'protocol': protocol, 'port': port})
+                found.append({'host': host, 'protocol': protocol, 'port': port, 'unverified': True})
         if pass_one_records:
             prior = {
                 (item.get('port'), item.get('protocol') or protocol): item
