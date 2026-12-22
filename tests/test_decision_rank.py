@@ -446,6 +446,22 @@ def test_authorized_auxiliary_module_without_a_session_is_recorded_not_proven(mo
     assert outcome.proof_of_concept() is None
 
 
+def test_wait_for_success_ignores_sessions_opened_before_the_run():
+    # A pre-existing session must never become a later module's proof of concept.
+    manager = ExploitManager()
+
+    class _Sessions:
+        list = [{'id': 1}]
+
+    class _Client:
+        sessions = _Sessions()
+
+    manager._client = _Client()
+
+    assert manager._wait_for_success(retries=1, delay=0, known_sessions={'1'}) is False
+    assert manager._wait_for_success(retries=1, delay=0, known_sessions=set()) is True
+
+
 def test_manager_ranks_through_the_decision_model(monkeypatch):
     manager = ExploitManager()
     manager.msf_index = INDEX
