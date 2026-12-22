@@ -80,6 +80,23 @@ def candidate_record(path: str, version_confirmed: bool, relevance: float) -> Di
     return {"path": path, "version_confirmed": bool(version_confirmed), "relevance": relevance}
 
 
+def run_record(run) -> Dict[str, Any]:
+    """
+    Builds one executed-run entry from an ExploitRun.
+
+    Every authorized launch is recorded, session or not: a scanner or login auxiliary
+    that found credentials but opened no shell is still a result, and it must not vanish
+    just because only sessions become proofs of concept.
+
+    Args:
+        run: An object with path, session, and detail attributes.
+
+    Returns:
+        dict: module, session, and detail.
+    """
+    return {"module": run.path, "session": bool(run.session), "detail": run.detail}
+
+
 def status_for(candidates: List[Dict[str, Any]], proof_of_concept: Optional[Dict[str, Any]]) -> str:
     """
     Derives the finding status from its candidates and any confirmed run.
@@ -164,6 +181,7 @@ class Finding:
     advisory_reason: str = ""
     advisory_match: str = ""
     proof_of_concept: Optional[Dict[str, Any]] = None
+    runs: List[Dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def from_identity(cls, identity: Dict[str, Any]) -> "Finding":
@@ -249,7 +267,7 @@ class Finding:
 
         Returns:
             dict: identity, candidates, advisory_ids, advisory_reason, advisory_match, status,
-            and proof_of_concept.
+            proof_of_concept, and runs.
         """
         return {
             "identity": self.identity(),
@@ -259,6 +277,7 @@ class Finding:
             "advisory_match": self.advisory_match,
             "status": self.status,
             "proof_of_concept": self.proof_of_concept,
+            "runs": list(self.runs),
         }
 
     def describe(self) -> str:

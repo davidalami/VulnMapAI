@@ -304,7 +304,7 @@ def test_run_refuses_a_module_without_version_confirmation_and_never_calls_metas
 
 def test_run_allows_an_authorized_auxiliary_candidate_without_version_confirmation():
     aux = 'auxiliary/scanner/ftp/ftp_login'
-    executor, _, manager = build(
+    executor, state, manager = build(
         authorized_modules=[aux],
         candidates=[ExploitCandidate(path=aux, name='FTP Login Module',
                                      version_confirmed=False, relevance=1)],
@@ -316,6 +316,10 @@ def test_run_allows_an_authorized_auxiliary_candidate_without_version_confirmati
 
     assert manager.calls[0]['authorized_modules'] == [aux]
     assert any('session opened' in line for line in result.lines)
+    # The run itself is recorded on the finding, not only its proof of concept.
+    finding = state.findings[(HOST, 21, 'tcp')]
+    assert finding.runs == [{'module': aux, 'session': True, 'detail': 'session opened'}]
+    assert finding.to_dict()['runs'] == finding.runs
 
 
 def test_run_with_no_session_is_reported_and_is_not_a_proof_of_concept():

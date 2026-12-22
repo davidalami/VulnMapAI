@@ -1,6 +1,6 @@
 from typing import Callable, List, Optional, Protocol
 
-from advising.finding import Finding, candidate_lines, candidate_record
+from advising.finding import Finding, candidate_lines, candidate_record, run_record
 from advising.retrieval import format_evidence, lookup_advisories
 from attack.actions import (
     ACTION_FINISH,
@@ -284,6 +284,7 @@ class ActionExecutor:
             target, service, version, authorized_modules=[action.module], cpe=discovery.cpe)
 
         proof = outcome.proof_of_concept()
+        discovery.runs = [run_record(run) for run in outcome.runs]
         self.state.record_proof_of_concept(action.host, action.port, proof, discovery.protocol)
         if proof is None:
             return ExecutionResult([AttackModeConstants.RUN_NO_SESSION.format(

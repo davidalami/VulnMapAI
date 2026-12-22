@@ -2,7 +2,7 @@ import pytest
 
 from constants import DecisionRankConstants
 from exploit.decision import DecisionRankError, accepted_ranking
-from exploit.metasploit import ExploitManager, rank_modules, rank_modules_with_method
+from exploit.metasploit import ExploitManager, _derive_lhost, _preferred_payloads, rank_modules, rank_modules_with_method
 
 
 INDEX = [
@@ -485,6 +485,79 @@ def test_wait_for_auxiliary_stops_when_the_job_finishes_without_a_session():
     assert manager._wait_for_auxiliary(7, set(), timeout=30, delay=0) is True
     # A session that predates the run still does not count.
     assert manager._wait_for_auxiliary(7, {'3'}, timeout=0, delay=0) is False
+
+
+def test_preferred_payloads_assume_x64_and_skip_unusable_ones():
+    offered = [
+        'cmd/linux/ftp/aarch64/exec',
+        'cmd/unix/adduser',
+        'cmd/unix/bind_netcat',
+        'cmd/linux/ftp/x86/meterpreter/reverse_tcp',
+        'cmd/linux/ftp/x64/meterpreter/reverse_tcp',
+        'linux/x86_64/meterpreter/reverse_tcp',
+        'cmd/unix/reverse_ruby',
+    ]
+
+    preferred = _preferred_payloads(offered)
+
+    # x64 first (either spelling), architecture-neutral next, x86 last; other-arch
+    # and sessionless payloads are never offered.
+    assert preferred == [
+        'cmd/linux/ftp/x64/meterpreter/reverse_tcp',
+        'linux/x86_64/meterpreter/reverse_tcp',
+        'cmd/unix/bind_netcat',
+        'cmd/unix/reverse_ruby',
+        'cmd/linux/ftp/x86/meterpreter/reverse_tcp',
+    ]
+
+
+def test_derive_lhost_uses_the_route_to_the_target():
+    assert _derive_lhost('127.0.0.1') == '127.0.0.1'
+
+
+class _RecordingModule(_FakeModule):
+    def __init__(self, options):
+        super().__init__(options)
+        self.payloads_tried = []
+
+    def execute(self, payload=None, **_kwargs):
+        self.payloads_tried.append(payload)
+        return {'job_id': 9}
+
+
+class _ExploitClient:
+    def __init__(self, module, payloads):
+        self.modules = _FakeModules(module)
+        self._payloads = payloads
+
+        class _Sessions:
+            list = {}
+
+        self.sessions = _Sessions()
+
+    def call(self, method, args=None):
+        assert method == 'module.compatible_payloads'
+        return {'payloads': list(self._payloads)}
+
+
+def test_apply_exploits_tries_x64_first_and_sets_derived_lhost(monkeypatch):
+    manager = ExploitManager()
+    module = _RecordingModule({'RHOSTS': None, 'RPORT': None})
+    manager._client = _ExploitClient(module, [
+        'cmd/linux/ftp/aarch64/exec',
+        'cmd/unix/adduser',
+        'cmd/linux/ftp/x64/meterpreter/reverse_tcp',
+        'cmd/unix/bind_netcat',
+    ])
+    monkeypatch.setattr(manager, '_wait_for_success', lambda *_a, **_k: True)
+
+    runs = manager.apply_exploits(['unix/irc/unreal_ircd_3281_backdoor'],
+                                  {'host': '127.0.0.1', 'port': 6667})
+
+    assert runs[0].session is True
+    assert module.payloads_tried == ['cmd/linux/ftp/x64/meterpreter/reverse_tcp']
+    assert module.values['LHOST'] == '127.0.0.1'
+    assert module.values['RHOSTS'] == '127.0.0.1'
 
 
 def test_manager_ranks_through_the_decision_model(monkeypatch):
