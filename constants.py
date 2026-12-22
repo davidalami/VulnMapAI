@@ -189,7 +189,11 @@ class ScannerConstants:
     CHECK_SERVICE_MISMATCH = "Check '{check}' does not apply to service '{service}' on port {port}."
     FOLLOWUP_FAILED = "Follow-up check {check} failed for {host}:{port}; the banner was kept."
     # A follow-up is chosen by one of these names; the scanner builds the nmap arguments.
-    # Brute-force scripts and the vuln category are not entries.
+    # The brute-force entries are request-only: they appear in no SERVICE_CHECKS list, so they
+    # run only when a caller explicitly asks for one (run_followup), never as part of a scan.
+    # The vuln category is not an entry.
+    BRUTE_CHECKS = frozenset({"ftp-brute", "ssh-brute", "mysql-brute"})
+    BRUTE_SCRIPT_TIMEOUT = "180s"
     FOLLOWUP_CHECKS = {
         "http-title": frozenset({"http", "https", "http-proxy", "ssl/http", "http-alt"}),
         "http-headers": frozenset({"http", "https", "http-proxy", "ssl/http", "http-alt"}),
@@ -201,6 +205,9 @@ class ScannerConstants:
         "smb-os-discovery": frozenset({"microsoft-ds", "netbios-ssn"}),
         "smb-security-mode": frozenset({"microsoft-ds", "netbios-ssn"}),
         "smtp-commands": frozenset({"smtp"}),
+        "ftp-brute": frozenset({"ftp"}),
+        "ssh-brute": frozenset({"ssh"}),
+        "mysql-brute": frozenset({"mysql"}),
     }
     SERVICE_CHECKS = {
         "http": ("http-title", "http-headers"),

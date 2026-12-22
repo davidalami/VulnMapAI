@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 
 import nmap
 
-from config import COMMON_PORTS
+from config import BRUTE_PASSWORDS_FILE, BRUTE_USERS_FILE, COMMON_PORTS
 from constants import ScannerConstants
 from utils.logger import Logger
 
@@ -149,7 +149,7 @@ class NetworkScanner:
         return False
 
     def _scan_arguments(self, protocol: str, version_detection: bool, ipv6: bool,
-                        scripts: Optional[str] = None) -> str:
+                        scripts: Optional[str] = None, script_timeout: Optional[str] = None) -> str:
         """
         Builds the nmap argument string for one pass or follow-up.
 
@@ -160,6 +160,7 @@ class NetworkScanner:
             version_detection (bool): True for pass two.
             ipv6 (bool): True when this target is IPv6 and IPv6 scanning is enabled.
             scripts (Optional[str]): A `--script=...` argument built by the scanner, or None.
+            script_timeout (Optional[str]): Per-script timeout override (brute-force checks).
 
         Returns:
             str: Arguments for python-nmap. Ports are passed separately.
@@ -186,7 +187,7 @@ class NetworkScanner:
         if scripts:
             parts.append(scripts)
             parts.append('--script-timeout')
-            parts.append(ScannerConstants.SCRIPT_TIMEOUT)
+            parts.append(script_timeout or ScannerConstants.SCRIPT_TIMEOUT)
         return ' '.join(parts)
 
     def _scan_nmap(self, hosts: str, ports: str, arguments: str):
@@ -792,11 +793,20 @@ class NetworkScanner:
         if ipv6 and not self.ipv6:
             raise FollowupRefused(ScannerConstants.IPV6_REQUIRED)
 
+        scripts = '--script={}'.format(check)
+        script_timeout = None
+        if check in ScannerConstants.BRUTE_CHECKS:
+            # Request-only credential checks: the wordlists are fixed repo files, the caller
+            # supplies neither paths nor arguments, and the longer timeout bounds the run.
+            scripts += ' --script-args userdb={},passdb={}'.format(
+                BRUTE_USERS_FILE, BRUTE_PASSWORDS_FILE)
+            script_timeout = ScannerConstants.BRUTE_SCRIPT_TIMEOUT
         arguments = self._scan_arguments(
             protocol,
             version_detection=False,
             ipv6=ipv6 and self.ipv6,
-            scripts='--script={}'.format(check),
+            scripts=scripts,
+            script_timeout=script_timeout,
         )
         port_scanner = self._scan_nmap(str(host), str(port_number), arguments)
         filename = ScannerConstants.FOLLOWUP_XML.format(

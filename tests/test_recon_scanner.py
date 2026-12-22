@@ -2,6 +2,7 @@ import multiprocessing
 
 import pytest
 
+from constants import ScannerConstants
 from recon.async_scanner import FollowupRefused, NetworkScanner, ScanFailed
 
 
@@ -550,6 +551,47 @@ def test_followup_runs_an_allowlisted_script_and_returns_its_output(tmp_path, mo
     assert '--script=http-title' in scan.calls[0][2]
     assert '-sV' not in scan.calls[0][2]
     assert (tmp_path / 'nmap-check-10.0.0.5-80-http-title.xml').is_file()
+
+
+def test_brute_followup_runs_with_wordlist_args_and_longer_timeout(tmp_path, monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1, output_dir=tmp_path)
+    scan = _FakeScan({
+        '10.0.0.5': _tcp_host({
+            22: {'state': 'open', 'name': 'ssh', 'script': {'ssh-brute': 'Accounts: admin:admin'}},
+        }),
+    })
+
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    output = scanner.run_followup('ssh-brute', '10.0.0.5', 22, 'ssh')
+
+    assert output == {'ssh-brute': 'Accounts: admin:admin'}
+    arguments = scan.calls[0][2]
+    assert '--script=ssh-brute' in arguments
+    assert 'userdb=' in arguments
+    assert 'passdb=' in arguments
+    assert '180s' in arguments
+
+
+def test_brute_followup_rejects_a_service_it_does_not_cover():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+
+    with pytest.raises(FollowupRefused, match='does not apply'):
+        scanner.run_followup('ssh-brute', '10.0.0.5', 80, 'http')
+
+
+def test_brute_checks_are_never_selected_automatically():
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+
+    for service, port in (('ftp', 21), ('ssh', 22), ('mysql', 3306)):
+        selected = scanner.checks_for_service(service, port)
+        assert not (set(selected) & ScannerConstants.BRUTE_CHECKS)
+    auto = {name for names in ScannerConstants.SERVICE_CHECKS.values() for name in names}
+    assert not (auto & ScannerConstants.BRUTE_CHECKS)
 
 
 def test_named_http_service_selects_title_and_headers():
