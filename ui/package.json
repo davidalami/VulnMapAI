@@ -3,13 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "VulnMapAI Engage workspace UI with a mocked engagement API (synthetic data only)",
+  "description": "VulnMapAI Engage workspace client (served by the Python application in this repository)",
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
-    "start": "node build.mjs && node server/server.mjs",
-    "serve": "node server/server.mjs",
-    "reset": "node server/server.mjs --reset --exit",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node build.mjs --shared-only && node --test test/",
     "check": "npm run typecheck && npm test"

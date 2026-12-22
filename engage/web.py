@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import queue
 import threading
-import time
 from pathlib import Path
 
 from flask import Blueprint, Response, jsonify, request, send_from_directory
@@ -27,11 +26,7 @@ from engage.core import (
     ApiError, Context, get_user, invalid, not_found, now_iso, permissions_of,
 )
 from engage.importers.builtin import IMPORTERS, importer_info
-from engage.run_adapter import (
-    engagement_name_for, fixture_document, records_for_run, run_summaries, slug_for,
-)
-
-API_PREFIX = '/api'
+from engage.run_adapter import fixture_document, records_for_run, run_summaries
 
 # The client ships one inline theme script before the bundle loads. Its hash is computed at
 # startup so the page can keep a CSP that allows no inline script at all.
@@ -596,44 +591,3 @@ def _import_from_run(state, user, engagement_id, body):
     if warnings:
         print('[engage] run {}: {}'.format(run_id, '; '.join(warnings)))
     return {'importerId': 'vulnmapai-fixture', 'filename': '{}.json'.format(run_id), 'content': content}
-
-
-def adopt_run_as_engagement(state, run):
-    """
-    Creates an engagement for a run, or returns the existing one.
-
-    Args:
-        state (EngageState): The store.
-        run (dict): A run summary.
-
-    Returns:
-        dict: The engagement summary.
-
-    Raises:
-        ApiError: When the run's targets are not a usable scope.
-    """
-    slug = slug_for(run['id'])
-    marker = 'scan-run:{}'.format(run['id'])
-    for doc in state.ctx.db['engagements'].values():
-        if doc['meta'].get('sourceRun') == run['id']:
-            return graph_service.engagement_summary(doc, state.ctx.db['users'][0])
-    targets = [item for item in (run.get('targets') or []) if item]
-    if not targets:
-        raise invalid('This run recorded no target, so its scope cannot be derived.')
-    start = run.get('start') or now_iso()
-    finish = run.get('finish') or now_iso()
-    owner = next(item for item in state.ctx.db['users'] if item['id'] == 'usr_operator')
-    summary = graph_service.create_engagement(state.ctx, owner, {
-        'name': engagement_name_for(run),
-        'purpose': 'Imported from scan run {} ({}). Authorized by the operator who started the scan.'.format(
-            run['id'], marker),
-        'ownerId': owner['id'],
-        'scope': targets,
-        'windowStart': start,
-        'windowEnd': finish if finish > start else start,
-    })
-    doc = state.ctx.db['engagements'][summary['id']]
-    doc['meta']['sourceRun'] = run['id']
-    doc['meta']['synthetic'] = False
-    state.ctx.save()
-    return summary

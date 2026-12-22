@@ -12,7 +12,7 @@ import re
 from engage.contracts import EVIDENCE_REVIEW_STATES, REDACTION_STATES, evidence_relationships_for
 from engage.core import (
     ApiError, bump, can, check_revision, commit, forbidden, get_doc, history_entry, invalid,
-    iso_date, new_id, not_found, one_of, only_fields, require_permission, sha256, str_field,
+    iso_date, not_found, one_of, only_fields, require_permission, sha256, str_field,
 )
 
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024

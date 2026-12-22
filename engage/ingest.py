@@ -16,7 +16,7 @@ import threading
 
 from engage.core import (
     ApiError, bump, commit, get_doc, history_entry, invalid, new_id, not_found, only_fields,
-    parse_time, require_permission, sha256,
+    require_permission, sha256,
 )
 from engage.evidence import MAX_ARTIFACT_BYTES, store_evidence
 from engage.findings import blank_finding

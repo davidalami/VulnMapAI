@@ -5,19 +5,17 @@ synthetic fixtures; nothing touches a network asset.
 """
 
 import json
-from collections import Counter
 
 import pytest
 
 from engage.core import ApiError, Context, get_user
 from engage.evidence import add_evidence, read_evidence_content, update_evidence
 from engage.findings import assign_remediation, review_finding, update_finding, update_remediation
-from engage.graph import add_assets, add_edge, create_engagement, read_graph
+from engage.graph import add_assets, add_edge, create_engagement
 from engage.importers.builtin import IMPORTERS
 from engage.importers.xml import XmlError, parse_xml
 from engage.ingest import run_import_sync
 from engage.reports import TEMPLATES, build_snapshot, findings_csv, validate_options
-from engage.web import create_engage_blueprint
 
 FIXTURES = {
     'nmap-192.0.2.20.xml': '''<?xml version="1.0"?>

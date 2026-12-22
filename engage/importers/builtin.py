@@ -7,7 +7,7 @@ import re
 from urllib.parse import urlsplit
 
 from engage.contracts import SEVERITIES
-from engage.core import parse_time, to_iso
+from engage.core import to_iso
 from engage.importers.xml import XmlError, child_of, children_of, parse_xml
 
 

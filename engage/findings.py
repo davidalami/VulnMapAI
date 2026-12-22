@@ -13,8 +13,8 @@ from engage.contracts import (
     VERIFICATION_STATES,
 )
 from engage.core import (
-    ApiError, bump, can, check_revision, commit, forbidden, get_doc, invalid, iso_date,
-    not_found, one_of, only_fields, require_permission, str_field,
+    bump, can, check_revision, commit, forbidden, get_doc, invalid, iso_date, not_found, one_of,
+    only_fields, require_permission, str_field,
 )
 from engage.graph import create_entity, ensure_edge, refresh_label, related
 

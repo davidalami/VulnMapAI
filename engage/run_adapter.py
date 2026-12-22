@@ -16,46 +16,15 @@ Two things are deliberately conservative:
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 
 from orchestration.run_store import (
-    RUN_FILE, list_runs, read_run_record, run_directory, service_filenames,
+    list_runs, read_run_record, run_directory, service_filenames,
 )
 
 _UDP_SUFFIX = '_udp'
 _SEVERITY_RANK = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'informational': 4, 'unknown': 5}
-
-
-def slug_for(run_id):
-    """
-    Builds a stable engagement identifier for a run.
-
-    Args:
-        run_id (str): Run directory name.
-
-    Returns:
-        str: An identifier usable in a URL.
-    """
-    return re.sub(r'[^a-z0-9]+', '-', str(run_id).lower()).strip('-')
-
-
-def engagement_name_for(run):
-    """
-    Builds a readable engagement name from a run summary.
-
-    Args:
-        run (dict): A summary from `list_runs`.
-
-    Returns:
-        str: Display name.
-    """
-    targets = run.get('targets') or ['(no target recorded)']
-    joined = ', '.join(targets)
-    if len(joined) > 60:
-        joined = '{}…'.format(joined[:59])
-    return 'Scan {} — {}'.format(run['id'], joined)
 
 
 def _service_identity(payload):

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from engage.contracts import ENTITY_ID_PREFIX, RELATIONSHIP_SCHEMA, is_relationship_allowed
 from engage.core import (
-    ApiError, bump, can, check_revision, commit, empty_engagement_doc, forbidden, get_doc,
-    has_grant, invalid, iso_date, new_id, not_found, only_fields, require_permission, str_field,
+    can, check_revision, commit, empty_engagement_doc, forbidden, get_doc, has_grant, invalid,
+    iso_date, new_id, not_found, only_fields, require_permission, str_field,
 )
 from engage.identifiers import match_scope, parse_identifier, parse_scope_entry
 

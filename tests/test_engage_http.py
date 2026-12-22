@@ -7,15 +7,11 @@ no way to start a scan.
 
 import json
 import re
-import time
 from pathlib import Path
 
 import pytest
 
-from engage.core import Context, get_user
-from engage.graph import create_engagement, read_graph
 from engage.web import create_engage_blueprint
-from engage.reports import TEMPLATES
 from webapp.app import app as flask_app
 
 
