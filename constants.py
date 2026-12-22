@@ -163,6 +163,10 @@ class ExploitManagerConstants:
     AUXILIARY_PREFIX = "auxiliary/"
     AUXILIARY_SESSION = "The auxiliary module opened a session."
     AUXILIARY_NO_SESSION = "The auxiliary module ran but opened no session."
+    # An auxiliary login sweep tries credential pairs for minutes; waiting on the MSF job
+    # (below) bounds the poll, and this ceiling stops a hung job from stalling the scan.
+    AUXILIARY_WAIT_SECONDS = 300
+    AUXILIARY_POLL_SECONDS = 5
 
 class ScannerConstants:
     """Bounds and names for the two-pass nmap scan. UDP and IPv6 stay off unless the operator asks."""
