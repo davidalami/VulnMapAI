@@ -1,0 +1,90 @@
+/*
+ * Replaceable design-system token layer (--sds-*).
+ *
+ * In the VulnMapAI repository these values come from @sds/tokens, which is published
+ * to an internal registry. This standalone build ships its own neutral values with the
+ * same role names so the mapped layer (kit.css) and every component stay unchanged:
+ * to adopt the licensed tokens, replace this file and nothing else.
+ *
+ * Fonts: "Spaceship Sans" is named first in the stack. Its WOFF2 files are not
+ * redistributed here; drop them next to this file with @font-face rules (see README).
+ * No font or library is loaded from a CDN.
+ */
+:root,
+[data-sds-mode="light"] {
+  color-scheme: light;
+  --sds-font-sans: "Spaceship Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sds-font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --sds-color-page: #f4f5f7;
+  --sds-color-surface: #ffffff;
+  --sds-color-surface-raised: #ffffff;
+  --sds-color-surface-sunken: #eceef2;
+  --sds-color-surface-hover: #f0f2f5;
+  --sds-color-text: #14171c;
+  --sds-color-text-secondary: #4f5764;
+  --sds-color-text-muted: #6b7482;
+  --sds-color-border: #d7dbe2;
+  --sds-color-border-strong: #aeb6c2;
+  --sds-color-accent: #1d55c4;
+  --sds-color-accent-hover: #1848a8;
+  --sds-color-on-accent: #ffffff;
+  --sds-color-accent-soft: #e4ecfb;
+  --sds-color-accent-text: #1746a3;
+  --sds-color-focus: #1d55c4;
+  --sds-color-overlay: rgba(16, 20, 28, 0.42);
+  --sds-color-danger: #b3261e;
+  --sds-color-danger-soft: #fdeceb;
+  --sds-color-success: #0a6a17;
+  --sds-color-success-soft: #e3f5e6;
+  --sds-color-warning-text: #6b4a00;
+  --sds-color-warning-soft: #fff3d1;
+  --sds-shadow-pop: 0 8px 28px rgba(16, 20, 28, 0.16), 0 1px 3px rgba(16, 20, 28, 0.10);
+  --sds-shadow-node: 0 1px 2px rgba(16, 20, 28, 0.08);
+
+  /* Semantic severity/state tokens: solid mark, fill, border and foreground per state. */
+  --sds-sev-critical: #b3261e;      --sds-sev-critical-fill: #fdeceb;      --sds-sev-critical-border: #b3261e;      --sds-sev-critical-text: #8c1d17;
+  --sds-sev-high: #ee6b2d;          --sds-sev-high-fill: #fdefe6;          --sds-sev-high-border: #c9521a;          --sds-sev-high-text: #8a3a10;
+  --sds-sev-medium: #e2ad0c;        --sds-sev-medium-fill: #fff4d4;        --sds-sev-medium-border: #b58600;        --sds-sev-medium-text: #694a00;
+  --sds-sev-low: #2a78d6;           --sds-sev-low-fill: #e6f0fc;           --sds-sev-low-border: #2a78d6;           --sds-sev-low-text: #154f96;
+  --sds-sev-informational: #7a8699; --sds-sev-informational-fill: #eef0f4; --sds-sev-informational-border: #8f99a8; --sds-sev-informational-text: #414957;
+  --sds-sev-unknown: #9aa3b0;       --sds-sev-unknown-fill: #f6f7f9;       --sds-sev-unknown-border: #8f99a8;       --sds-sev-unknown-text: #4f5764;
+  --sds-sev-resolved: #0a8f1e;      --sds-sev-resolved-fill: #e3f5e6;      --sds-sev-resolved-border: #0a8f1e;      --sds-sev-resolved-text: #0a6a17;
+}
+
+[data-sds-mode="dark"] {
+  color-scheme: dark;
+  --sds-color-page: #0d0f13;
+  --sds-color-surface: #16191f;
+  --sds-color-surface-raised: #1d2129;
+  --sds-color-surface-sunken: #101318;
+  --sds-color-surface-hover: #222731;
+  --sds-color-text: #e9ecf1;
+  --sds-color-text-secondary: #aab2bf;
+  --sds-color-text-muted: #8a93a1;
+  --sds-color-border: #2b313b;
+  --sds-color-border-strong: #454e5c;
+  --sds-color-accent: #6c9eff;
+  --sds-color-accent-hover: #8db3ff;
+  --sds-color-on-accent: #0a1222;
+  --sds-color-accent-soft: #19294a;
+  --sds-color-accent-text: #9dbdff;
+  --sds-color-focus: #8db3ff;
+  --sds-color-overlay: rgba(0, 0, 0, 0.6);
+  --sds-color-danger: #ff8a80;
+  --sds-color-danger-soft: #3a1917;
+  --sds-color-success: #7fdc8c;
+  --sds-color-success-soft: #12301a;
+  --sds-color-warning-text: #ffdc85;
+  --sds-color-warning-soft: #37290a;
+  --sds-shadow-pop: 0 10px 32px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --sds-shadow-node: 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  --sds-sev-critical: #e5534b;      --sds-sev-critical-fill: #3a1917;      --sds-sev-critical-border: #e5534b;      --sds-sev-critical-text: #ffb4ad;
+  --sds-sev-high: #f0803c;          --sds-sev-high-fill: #382011;          --sds-sev-high-border: #f0803c;          --sds-sev-high-text: #ffc7a3;
+  --sds-sev-medium: #e2ad0c;        --sds-sev-medium-fill: #33280a;        --sds-sev-medium-border: #e2ad0c;        --sds-sev-medium-text: #ffdf8a;
+  --sds-sev-low: #3b88e6;           --sds-sev-low-fill: #13263f;           --sds-sev-low-border: #3b88e6;           --sds-sev-low-text: #a8ccf8;
+  --sds-sev-informational: #8792a3; --sds-sev-informational-fill: #20252d; --sds-sev-informational-border: #6d7786; --sds-sev-informational-text: #c5ccd7;
+  --sds-sev-unknown: #6d7786;       --sds-sev-unknown-fill: #191d23;       --sds-sev-unknown-border: #6d7786;       --sds-sev-unknown-text: #aab2bf;
+  --sds-sev-resolved: #2fbf47;      --sds-sev-resolved-fill: #12301a;      --sds-sev-resolved-border: #2fbf47;      --sds-sev-resolved-text: #9ee6a9;
+}

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 from flask import (
@@ -11,8 +12,9 @@ from flask import (
 
 from advising.qa import ReportQuestionAnswerer, ReportQuestionError, exploit_lines
 from advising.retrieval import sanitize_evidence
-from config import REPORT_DIR
+from config import PROJECT_ROOT, REPORT_DIR
 from constants import RetrievalConstants
+from engage.web import create_engage_blueprint
 from orchestration.compare import compare_runs
 from orchestration.run_store import (
     advisories_for,
@@ -26,6 +28,17 @@ app = Flask(__name__)
 
 app.config['REPORT_FOLDER'] = str(REPORT_DIR.absolute())
 app.config['OPEN_RUN'] = None
+
+# The Engage workspace keeps its own database, separate from the scan runs it imports from.
+ENGAGE_UI_ROOT = PROJECT_ROOT / 'ui'
+ENGAGE_DATA_FILE = PROJECT_ROOT / 'report' / 'engage-db.json'
+
+app.register_blueprint(create_engage_blueprint(
+    ui_root=ENGAGE_UI_ROOT,
+    data_file=ENGAGE_DATA_FILE,
+    report_root=REPORT_DIR,
+    latency_ms=int(os.environ.get('ENGAGE_LATENCY_MS', '0') or 0),
+))
 
 # Reports are rendered from JSON written by the scanner, so the templates get a small normalizing helper
 # rather than duplicating the exploits-shape handling in Jinja.
