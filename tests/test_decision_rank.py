@@ -388,6 +388,21 @@ class _FakeModule:
         return {'job_id': 7}
 
 
+class _FakePayload:
+    """Payload module stand-in with the real client's strict option setter."""
+
+    def __init__(self, name):
+        self.modulename = name
+        self.options = ['LHOST', 'LPORT']
+        self.values = {}
+        self.runoptions = self.values
+
+    def __setitem__(self, key, value):
+        if key not in self.options:
+            raise KeyError(f"Invalid option '{key}'.")
+        self.values[key] = value
+
+
 class _FakeModules:
     def __init__(self, module):
         self.module = module
@@ -395,6 +410,8 @@ class _FakeModules:
 
     def use(self, kind, name):
         self.used = (kind, name)
+        if kind == 'payload':
+            return _FakePayload(name)
         return self.module
 
 
@@ -555,8 +572,12 @@ def test_apply_exploits_tries_x64_first_and_sets_derived_lhost(monkeypatch):
                                   {'host': '127.0.0.1', 'port': 6667})
 
     assert runs[0].session is True
-    assert module.payloads_tried == ['cmd/linux/ftp/x64/meterpreter/reverse_tcp']
-    assert module.values['LHOST'] == '127.0.0.1'
+    tried = module.payloads_tried[0]
+    assert tried.modulename == 'cmd/linux/ftp/x64/meterpreter/reverse_tcp'
+    # LHOST is a payload option: it is configured on the payload object (whose options
+    # execute() merges), never on the exploit module, whose setter would reject it.
+    assert tried.values['LHOST'] == '127.0.0.1'
+    assert 'LHOST' not in module.values
     assert module.values['RHOSTS'] == '127.0.0.1'
 
 
