@@ -53,6 +53,6 @@ The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_disc
 ## Safety
 
 - Scan only a target the user named in this conversation.
-- Omit `--authorize-module` unless the user names a module path that already appears in a report. Without it, the run scans and ranks and launches nothing.
+- Omit `--authorize-module` and `--authorize-all-modules` unless the user asked to run Metasploit modules. Without either flag the run scans and ranks and launches nothing. `--authorize-all-modules` runs every ranked candidate that is version-confirmed or an auxiliary; it cannot be combined with `--authorize-module`.
 - Do not invent a shell command for VulnMapAI to run. In the interactive loop the tool's model must reply with one of `scan`, `suggest_exploits`, `run_exploit`, `summarize`, or `finish`.
 - Do not write API keys into the repo. `.env` is gitignored.

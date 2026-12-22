@@ -73,9 +73,10 @@ def reset_scanners():
     FakeScanner.instances = []
 
 
-def build(authorized_modules=(), auto_approve=False, scanner_results=None,
-          candidates=None, runs=None, lookup=None):
-    policy = ActionPolicy(SCOPE, authorized_modules, auto_approve=auto_approve)
+def build(authorized_modules=(), auto_approve=False, authorize_all_modules=False,
+          scanner_results=None, candidates=None, runs=None, lookup=None):
+    policy = ActionPolicy(SCOPE, authorized_modules, auto_approve=auto_approve,
+                          authorize_all_modules=authorize_all_modules)
     state = AssessmentState(scope_description=SCOPE.describe())
     manager = FakeExploitManager(candidates=candidates, runs=runs)
     lookup = lookup or FakeAdvisoryLookup()
@@ -409,6 +410,14 @@ def test_executor_refuses_an_unauthorized_module_even_when_called_directly():
         executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
 
     assert manager.calls == []
+
+
+def test_executor_allows_run_exploit_when_authorize_all_modules():
+    executor, state, manager = build(authorize_all_modules=True)
+    executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+    executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
+
+    assert manager.calls
 
 
 def test_executor_allows_out_of_scope_refusal_to_name_the_scope():

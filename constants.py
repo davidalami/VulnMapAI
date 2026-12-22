@@ -84,10 +84,12 @@ class AttackModeConstants:
     # Policy
     OUT_OF_SCOPE = "{host} is outside the authorized scope ({scope}); refusing."
     NO_MODULES_AUTHORIZED = ("Active exploitation is not authorized. Re-run with --authorize-module "
-                            "<module/path> to permit execution.")
+                            "<module/path> or --authorize-all-modules to permit execution.")
     MODULE_NOT_AUTHORIZED = ("Module '{module}' is not authorized. Only modules named with "
                             "--authorize-module may run.")
     AUTHORIZED_MODULES = "Authorized modules: {modules}"
+    AUTHORIZE_ALL_MODULES = ("Authorized modules: all ranked candidates eligible for execution "
+                             "(version-confirmed exploits and auxiliaries)")
     NO_AUTHORIZED_MODULES = "Authorized modules: none (recon and suggestions only)"
     AUTO_APPROVE_ON = "Confirmation: off (--auto-approve); scope and module authorization still apply"
     AUTO_APPROVE_OFF = "Confirmation: on (each action is shown before it runs)"
@@ -270,4 +272,5 @@ class CompareConstants:
     SERVE_NO_NO_SERVE = "--serve cannot be combined with --no-serve."
     SERVE_NO_MODULES = "--serve does not run modules."
     SERVE_NO_SCAN_FLAGS = "--serve does not scan."
+    AUTHORIZE_ALL_CONFLICTS = "Use --authorize-all-modules or --authorize-module, not both."
 

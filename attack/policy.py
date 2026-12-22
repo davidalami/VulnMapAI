@@ -40,7 +40,7 @@ class ActionPolicy:
     MAX_TOP_PORTS = 300
 
     def __init__(self, scope: TargetScope, authorized_modules: Optional[Iterable[str]] = None,
-                 auto_approve: bool = False):
+                 auto_approve: bool = False, authorize_all_modules: bool = False):
         """
         Args:
             scope (TargetScope): The immutable authorized scope.
@@ -48,10 +48,13 @@ class ActionPolicy:
             auto_approve (bool): Whether in-scope actions run without a per-action confirmation. This
                 removes the prompt only; the scope and the module allowlist are still enforced, because
                 those are authorization decisions the operator made up front rather than per-step consent.
+            authorize_all_modules (bool): Whether any eligible ranked candidate may run without naming
+                each path on the command line.
         """
         self.scope = scope
         self.authorized_modules = tuple(authorized_modules or ())
         self.auto_approve = auto_approve
+        self.authorize_all_modules = authorize_all_modules
 
     def evaluate(self, action: Action) -> Decision:
         """
@@ -119,11 +122,11 @@ class ActionPolicy:
         Returns:
             Decision: The verdict for the module run.
         """
-        if not self.authorized_modules:
+        if not self.authorized_modules and not self.authorize_all_modules:
             return Decision(allowed=False, needs_confirmation=False,
                             reason=AttackModeConstants.NO_MODULES_AUTHORIZED)
 
-        if action.module not in self.authorized_modules:
+        if not self.authorize_all_modules and action.module not in self.authorized_modules:
             return Decision(allowed=False, needs_confirmation=False,
                             reason=AttackModeConstants.MODULE_NOT_AUTHORIZED.format(module=action.module))
 
@@ -153,7 +156,9 @@ class ActionPolicy:
             list: Human-readable lines describing the current authorization state.
         """
         lines = [AttackModeConstants.SCOPE_LINE.format(scope=self.scope.describe())]
-        if self.authorized_modules:
+        if self.authorize_all_modules:
+            lines.append(AttackModeConstants.AUTHORIZE_ALL_MODULES)
+        elif self.authorized_modules:
             lines.append(AttackModeConstants.AUTHORIZED_MODULES.format(
                 modules=", ".join(self.authorized_modules)))
         else:
