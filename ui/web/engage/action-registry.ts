@@ -61,6 +61,15 @@ export const ACTIONS: ActionDef[] = [
   { id: "history.observations", label: "Observation history", description: "Inspect the immutable source observations behind the current summary.", icon: "clock", group: "Review", kinds: ["service", "technology", "endpoint"], unavailable: () => null, run: tab("history") },
   { id: "service.metadata", label: "Review metadata", description: "Open protocol, product, version and confidence with provenance.", icon: "info", group: "Review", kinds: ["service", "technology", "endpoint"], unavailable: () => null, run: tab("details") },
   {
+    id: "technology.modules", label: "Metasploit modules", description: "List the Metasploit modules that mention this technology, with the version match and relevance. A reference, not a test.", icon: "crosshair", group: "Review", kinds: ["technology", "service"],
+    unavailable: (ctx) => {
+      const e = ctx.node.entity;
+      const product = e.kind === "technology" ? e.name : e.kind === "service" ? e.product : null;
+      return product ? null : "No product has been observed here, so no module can be matched.";
+    },
+    run: dialog("modules"),
+  },
+  {
     id: "advisory.correlate", label: (ctx) => (ctx.node.entityKind === "technology" ? "Inspect vendor advisories" : "Correlate advisory references"),
     description: "List attributed advisory references that match the observed product. A match is a reference, not a test of exploitability.", icon: "search", group: "Review", kinds: ["service", "technology"],
     unavailable: (ctx) => {

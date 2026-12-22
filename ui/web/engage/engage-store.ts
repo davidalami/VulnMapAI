@@ -19,7 +19,7 @@ export type DialogState =
   | { type: "activity" }
   | { type: "export" }
   | { type: "review-finding" | "edit-finding" | "assign-remediation" | "update-remediation" | "attach-evidence"
-      | "link-evidence" | "record-finding" | "advisories" | "redact-evidence" | "review-evidence" | "relevance" | "discovery"; nodeId: string };
+      | "link-evidence" | "record-finding" | "advisories" | "modules" | "redact-evidence" | "review-evidence" | "relevance" | "discovery"; nodeId: string };
 
 export type Connection = "connecting" | "live" | "reconnecting" | "offline";
 

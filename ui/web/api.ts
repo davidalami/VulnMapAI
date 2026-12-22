@@ -130,6 +130,24 @@ export interface ScanRunInfo {
 export interface EvidenceContent { variant: "original" | "redacted"; mediaType: string; encoding: "utf8" | "base64"; filename: string; hash: string; content: string }
 export interface VerifyResult { match: boolean; recordedHash: string; computedHash: string; algorithm: string; at: string }
 export interface AdvisoryResponse { source: string; note: string; references: AdvisoryReference[] }
+/** One Metasploit module that mentions an observed product. */
+export interface ModuleCandidate {
+  path: string;
+  name: string;
+  type: "exploit" | "auxiliary";
+  /** The discovered version text appears in the module's name or description. */
+  versionConfirmed: boolean;
+  relevance: number;
+  alreadyRecordedFindingId: string | null;
+}
+export interface ModuleResponse {
+  product: string;
+  version: string;
+  source: string;
+  note: string;
+  candidates: ModuleCandidate[];
+  recordedFindingId: string | null;
+}
 export interface GraphViewInput { positions: Record<string, { x: number; y: number }>; visibleNodeIds: string[] }
 
 export const api = {
@@ -151,6 +169,7 @@ export const api = {
   addNote: (id: string, nodeId: string, text: string) => post<Note>(`${e(id)}/nodes/${nodeId}/notes`, { text }),
   editNote: (id: string, noteId: string, text: string, expectedRevision: number) => patch<Note>(`${e(id)}/notes/${noteId}`, { text, expectedRevision }),
   advisories: (id: string, nodeId: string) => get<AdvisoryResponse>(`${e(id)}/nodes/${nodeId}/advisories`),
+  modules: (id: string, nodeId: string) => get<ModuleResponse>(`${e(id)}/nodes/${nodeId}/modules`),
   addEdge: (id: string, body: { sourceNodeId: string; targetNodeId: string; relationship: string }) => post<{ edge: GraphEdge; created: boolean }>(`${e(id)}/edges`, body),
 
   recordFinding: (id: string, body: Record<string, unknown>) => post<{ finding: Finding; nodeId: string; created: boolean }>(`${e(id)}/findings`, body),

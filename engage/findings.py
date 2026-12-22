@@ -139,7 +139,7 @@ def record_finding(ctx, user, engagement_id, body):
     require_permission(ctx, user, doc0, 'finding.write', 'record findings')
     only_fields(body, ['subjectNodeId', 'title', 'severity', 'severityRationale', 'description',
                        'impact', 'recommendation', 'limitations', 'cve', 'cwe', 'cveStatus',
-                       'exposure', 'advisoryId'])
+                       'exposure', 'advisoryId', 'modulePath'])
     title = str_field(body.get('title'), 'Title', max_length=200, required=True, minimum=5)
     severity = one_of(body.get('severity'), SEVERITIES, 'Severity')
     cve = _id_list(body.get('cve'), CVE_RE, 'CVE')
@@ -166,7 +166,26 @@ def record_finding(ctx, user, engagement_id, body):
                 existing = tx.doc['entities'][advisory['alreadyRecordedFindingId']]
                 return {'finding': existing,
                         'nodeId': tx.doc['nodeByEntity'].get(existing['id']), 'created': False}
-        key = 'fnd|{}|{}'.format(subject['id'], advisory['id']) if advisory else None
+        # A module candidate is recorded the same way an advisory is: attributed, keyed, and
+        # deduplicated, so recording the same module twice returns the first finding.
+        module_path = body.get('modulePath')
+        if module_path is not None:
+            from engage.modules import _index
+            known = {row.get('path') for row in _index()}
+            if module_path not in known:
+                raise invalid('That module is not in the local Metasploit index.',
+                              {'field': 'modulePath'})
+            recorded = tx.doc['keys'].get('msf|{}|{}'.format(subject['id'], module_path))
+            if recorded:
+                existing = tx.doc['entities'][recorded]
+                return {'finding': existing,
+                        'nodeId': tx.doc['nodeByEntity'].get(existing['id']), 'created': False}
+        if advisory:
+            key = 'fnd|{}|{}'.format(subject['id'], advisory['id'])
+        elif module_path:
+            key = 'msf|{}|{}'.format(subject['id'], module_path)
+        else:
+            key = None
         finding = create_entity(tx, 'finding', blank_finding({
             'assetId': subject['id'] if subject['kind'] == 'asset' else subject['assetId'],
             'subjectId': subject['id'],
@@ -178,6 +197,7 @@ def record_finding(ctx, user, engagement_id, body):
             'severity': severity,
             'severityRationale': str_field(body.get('severityRationale'), 'Severity rationale', max_length=2000),
             'severitySource': 'Attributed to {}'.format(advisory['source']) if advisory
+                              else 'Attributed to a Metasploit module reference' if module_path
                               else 'Operator assessment ({})'.format(user['name']),
             'cve': cve, 'cwe': cwe,
             'cveStatus': 'listed' if cve else ('not-applicable' if body.get('cveStatus') == 'not-applicable'
@@ -187,9 +207,11 @@ def record_finding(ctx, user, engagement_id, body):
             'validation': 'potential',
             'validationRationale': 'Recorded from an advisory reference by version correlation only. '
                                    'Not confirmed.' if advisory
+                                   else 'Recorded from a Metasploit module reference. The module '
+                                        'mentions this product; nothing was tested.' if module_path
                                    else 'Recorded manually by the operator. Not yet reviewed.',
             'firstSeen': tx.now, 'lastSeen': tx.now,
-            'origin': 'advisory' if advisory else 'manual',
+            'origin': 'advisory' if (advisory or module_path) else 'manual',
         }))
         if key:
             tx.doc['keys'][key] = finding['id']

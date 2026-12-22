@@ -22,6 +22,7 @@ from engage import evidence as evidence_service
 from engage import findings as findings_service
 from engage import graph as graph_service
 from engage import ingest as ingest_service
+from engage import modules as modules_service
 from engage import reports as reports_service
 from engage.core import (
     ApiError, Context, get_user, invalid, not_found, now_iso, permissions_of,
@@ -413,6 +414,12 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def cancel_import(engagement_id, import_id):
         return ok(ingest_service.cancel_import(state.ctx, _current_user(state), engagement_id,
                                                import_id), 201)
+
+    @blueprint.route('/api/engagements/<engagement_id>/nodes/<node_id>/modules', methods=['GET'])
+    @guard
+    def module_candidates(engagement_id, node_id):
+        return ok(modules_service.list_candidates(state.ctx, _current_user(state), engagement_id,
+                                                  node_id))
 
     # ---------------------------------------------------------------- discovery
 

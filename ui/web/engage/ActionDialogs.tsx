@@ -6,7 +6,7 @@ import {
   DISPOSITIONS, evidenceRelationshipsFor, RELEVANCE_STATES, REMEDIATION_STATES, SEVERITIES, VALIDATION_STATES, VERIFICATION_STATES,
   type Evidence, type Finding, type GraphNode, type Observation, type Remediation, type Severity,
 } from "../../shared/contracts.ts";
-import { api, ApiFailure, type AdvisoryResponse, type DiscoveryJob } from "../api.ts";
+import { api, ApiFailure, type AdvisoryResponse, type DiscoveryJob, type ModuleCandidate, type ModuleResponse } from "../api.ts";
 import { useApp } from "../app-store.ts";
 import { formatBytes, formatDate, fromDateInput, titleCase, toDateInput } from "../format.ts";
 import { Icon } from "../icons.tsx";
@@ -488,6 +488,77 @@ function ReviewEvidence({ nodeId }: { nodeId: string }) {
   );
 }
 
+// ---------------------------------------------------------------- Metasploit modules
+
+/**
+ * Lists the Metasploit modules that mention this technology.
+ *
+ * This is the start of follow-up testing: the modules are references ranked by a local
+ * heuristic, and recording one creates a potential finding. Nothing is executed.
+ */
+function Modules({ nodeId }: { nodeId: string }) {
+  const graph = useEngage((s) => s.graph);
+  const engagementId = useEngage((s) => s.engagementId)!;
+  const canRecord = useApp((s) => s.permissions.includes("finding.write"));
+  const node = nodeById(graph, nodeId);
+  const [data, setData] = useState<ModuleResponse | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const submit = useSubmit();
+  const load = () => { setError(null); api.modules(engagementId, nodeId).then(setData, setError); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(load, [engagementId, nodeId, graph?.revision]);
+  if (!node) return null;
+  const record = (c: ModuleCandidate) => submit.run(async () => {
+    const res = await api.recordFinding(engagementId, {
+      subjectNodeId: nodeId, modulePath: c.path,
+      title: `${c.name} — module reference for ${data?.product ?? "this product"}`,
+      severity: "unknown",
+      description: `Metasploit module \`${c.path}\` mentions this product in its name or description.`,
+      severityRationale: "No severity is attributed: a module reference is not a finding.",
+      limitations: c.versionConfirmed
+        ? "The discovered version text appears in the module. That is a reference, not a test: the module was not run and the target was not probed for this weakness."
+        : "Matched on product name only. The discovered version does not appear in the module, so applicability is unknown.",
+    });
+    await afterWrite();
+    load();
+    toast.ok(res.created ? "Recorded as a potential finding" : "This module is already recorded");
+  });
+  return (
+    <Dialog title="Metasploit modules" subtitle={`For ${node.label}`} width={720} onClose={close} footer={<Button onClick={close}>Close</Button>}>
+      <div className="kit-stack">
+        {error ? <ErrorBanner error={error} onRetry={load} /> : null}
+        {submit.error ? <FormError error={submit.error} /> : null}
+        {!data && !error ? <Loading /> : null}
+        {data ? (
+          <>
+            <div className="kit-banner"><Icon name="info" /><span><strong>{data.source}.</strong> {data.note}</span></div>
+            {data.candidates.length === 0 ? <p className="kit-secondary">{data.product ? `No module in the local index mentions “${data.product}”.` : "No product has been observed for this entity."}</p> : (
+              <ul className="eg-activity">
+                {data.candidates.map((c) => (
+                  <li key={c.path}>
+                    <div className="kit-row">
+                      <strong className="kit-grow kit-break">{c.name}</strong>
+                      {c.versionConfirmed ? <Chip tone="warn" icon="check">Version confirmed</Chip> : <Chip>Name match</Chip>}
+                    </div>
+                    <p className="kit-small kit-muted kit-break"><span className="kit-mono">{c.path}</span> · {c.type} · relevance {c.relevance.toFixed(2)}</p>
+                    <div className="kit-row-wrap">
+                      {c.alreadyRecordedFindingId
+                        ? <Chip tone="accent" icon="check">Recorded as a finding</Chip>
+                        : <Button small icon="alert" busy={submit.busy} disabledReason={canRecord ? null : "Your role is not permitted to record findings."}
+                            onClick={() => record(c)}>Record as potential finding</Button>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="kit-small kit-muted">“Version confirmed” means the discovered version text appears in the module. It is a reference, not proof the target is exploitable. Nothing here runs a module.</p>
+          </>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
 // ---------------------------------------------------------------- observation / discovery
 
 function Relevance({ nodeId }: { nodeId: string }) {
@@ -603,6 +674,7 @@ export function ActionDialog({ type, nodeId }: { type: string; nodeId: string })
     case "edit-finding": return <EditFinding nodeId={nodeId} />;
     case "record-finding": return <RecordFinding nodeId={nodeId} />;
     case "advisories": return <Advisories nodeId={nodeId} />;
+    case "modules": return <Modules nodeId={nodeId} />;
     case "assign-remediation": return <AssignRemediation nodeId={nodeId} />;
     case "update-remediation": return <UpdateRemediation nodeId={nodeId} />;
     case "attach-evidence": return <AttachEvidence nodeId={nodeId} />;
