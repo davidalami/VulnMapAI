@@ -41,7 +41,8 @@ def _when(value, fallback):
     """
     Converts an observed timestamp.
 
-    Nmap and ffuf write epoch seconds; a fixture may write an ISO string.
+    Nmap and ffuf write epoch seconds, and XML attributes arrive as text, so a numeric string is
+    read as a Unix timestamp before it is treated as an ISO date.
 
     Args:
         value: Candidate timestamp.
@@ -50,6 +51,10 @@ def _when(value, fallback):
     Returns:
         str: An ISO-8601 timestamp.
     """
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return to_iso(int(text), fallback)
     return to_iso(value, fallback)
 
 

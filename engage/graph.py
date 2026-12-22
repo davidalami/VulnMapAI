@@ -418,8 +418,8 @@ def read_graph(ctx, user, engagement_id):
     """
     doc = get_doc(ctx, user, engagement_id)
     if not can(user, 'graph.read'):
-        raise forbidden('Your role ({}) can open published reports only.'.format(user['role']),
-                        {'permission': 'graph.read'})
+        require_permission(ctx, user, doc, 'graph.read',
+                           'read the graph. Your role can open published reports only')
     note_counts = {}
     for note in doc['notes'].values():
         note_counts[note['nodeId']] = note_counts.get(note['nodeId'], 0) + 1

@@ -1,0 +1,223 @@
+"""Browser end-to-end test: a real scan run, rendered and curated in the workspace.
+
+This drives the actual client bundle in headless Chromium against a real Flask server, using a
+run directory written the way the scanner writes one. It is the check that the product works as
+one piece rather than as parts that each pass alone.
+
+Skipped when Playwright or its browser is unavailable, so the ordinary test suite stays runnable
+on a machine without a browser.
+"""
+
+import json
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+playwright = pytest.importorskip('playwright.sync_api', reason='Playwright is not installed')
+sync_playwright = playwright.sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+UI_ROOT = ROOT / 'ui'
+
+ADVISORY = {
+    'id': 'CVE-2015-3306', 'source': 'nvd',
+    'url': 'https://nvd.nist.gov/vuln/detail/CVE-2015-3306', 'title': 'CVE-2015-3306',
+    'summary': 'The mod_copy module in ProFTPD 1.3.5 allows remote attackers to read and write '
+               'arbitrary files via the site cpfr and site cpto commands.',
+    'references': [], 'score': {'score': 10.0,
+                                'vector': 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H',
+                                'severity': 'critical'},
+    'cwe': ['CWE-284'], 'ports': [21],
+}
+
+
+def _write_run(root, run_id):
+    """Writes a run directory shaped like the scanner writes one."""
+    directory = Path(root) / run_id
+    directory.mkdir(parents=True)
+    (directory / 'run.json').write_text(json.dumps({
+        'targets': ['192.0.2.0/24'],
+        'start': '2026-01-01T00:00:00+00:00',
+        'finish': '2026-01-01T00:05:00+00:00',
+        'status': 'completed',
+        'advisories': {'192.0.2.10': [ADVISORY]},
+        'coverage': [{
+            'host': '192.0.2.10', 'ports_requested': 100, 'protocols': ['tcp'],
+            'ports_open': [{'port': 21, 'protocol': 'tcp'}, {'port': 22, 'protocol': 'tcp'}],
+            'services': [
+                {'port': 21, 'protocol': 'tcp', 'advisory_lookup': 'ran', 'advisory_reason': '',
+                 'ranking': 'baseten'},
+                {'port': 22, 'protocol': 'tcp', 'advisory_lookup': 'ran', 'advisory_reason': '',
+                 'ranking': 'baseten'},
+            ],
+        }],
+        'summary': 'Checked 1 host.',
+    }))
+    (directory / '192.0.2.10_21.json').write_text(json.dumps({
+        'title': 'ProFTPD',
+        'finding': {
+            'identity': {'host': '192.0.2.10', 'port': 21, 'protocol': 'tcp',
+                         'product': 'ProFTPD', 'version': '1.3.5', 'service': 'ftp',
+                         'script': {'banner': '220 ProFTPD 1.3.5 Server ready'},
+                         'cpe': 'cpe:/a:proftpd:proftpd:1.3.5'},
+            'candidates': [{'path': 'exploit/unix/ftp/proftpd_modcopy_exec',
+                            'version_confirmed': True, 'relevance': 0.99}],
+            'advisory_ids': ['CVE-2015-3306'], 'advisory_reason': '', 'advisory_match': '',
+            'status': 'ranked', 'proof_of_concept': None,
+        },
+        'discoveries': 'An FTP server is listening on 21/tcp.',
+        'advise': 'Likely vulnerability: mod_copy. Why: version 1.3.5.',
+        'full_discovery_result': {'host': '192.0.2.10', 'port': 21, 'protocol': 'tcp'},
+    }))
+    (directory / '192.0.2.10_22.json').write_text(json.dumps({
+        'title': 'OpenSSH',
+        'finding': {
+            'identity': {'host': '192.0.2.10', 'port': 22, 'protocol': 'tcp',
+                         'product': 'OpenSSH', 'version': '9.6p1', 'service': 'ssh',
+                         'script': {}, 'cpe': 'cpe:/a:openbsd:openssh:9.6p1'},
+            'candidates': [], 'advisory_ids': [], 'advisory_reason': '', 'advisory_match': '',
+            'status': 'ranked', 'proof_of_concept': None,
+        },
+        'discoveries': '', 'advise': '',
+        'full_discovery_result': {'host': '192.0.2.10', 'port': 22, 'protocol': 'tcp'},
+    }))
+
+
+def _free_port():
+    """Reserves an unused local port."""
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture()
+def server(tmp_path):
+    """Serves the real application with an isolated database and one scan run."""
+    report_root = tmp_path / 'report'
+    _write_run(report_root, '20260101T000000000000Z')
+    from flask import Flask
+    from engage.web import create_engage_blueprint
+
+    application = Flask(__name__)
+    application.register_blueprint(create_engage_blueprint(
+        ui_root=UI_ROOT, data_file=tmp_path / 'engage-db.json', report_root=report_root))
+    port = _free_port()
+    thread = threading.Thread(
+        target=lambda: application.run(host='127.0.0.1', port=port, threaded=True,
+                                      use_reloader=False),
+        daemon=True)
+    thread.start()
+    base = 'http://127.0.0.1:{}'.format(port)
+    deadline = time.time() + 20
+    import urllib.request
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen('{}/api/session'.format(base), timeout=1).read()
+            break
+        except OSError:
+            time.sleep(0.05)
+    else:  # pragma: no cover - only when the server never starts
+        pytest.fail('the workspace server did not start')
+    yield base
+
+
+def _build_client():
+    """Builds the browser bundle once, so the test runs against current source."""
+    import shutil
+    import subprocess
+    if not (UI_ROOT / 'node_modules').is_dir():
+        pytest.skip('ui/node_modules is absent; run `npm install` in ui/ first')
+    if shutil.which('node') is None:
+        pytest.skip('node is not on PATH')
+    result = subprocess.run(['node', 'build.mjs'], cwd=str(UI_ROOT), capture_output=True, text=True)
+    assert result.returncode == 0, 'the client build failed:\n{}\n{}'.format(result.stdout,
+                                                                            result.stderr)
+
+
+@pytest.fixture(scope='module')
+def browser():
+    """A headless Chromium instance, or a skip when it cannot start."""
+    with sync_playwright() as driver:
+        try:
+            instance = driver.chromium.launch()
+        except Exception as error:  # pragma: no cover - environment dependent
+            pytest.skip('Chromium is not available: {}'.format(error))
+        yield instance
+        instance.close()
+
+
+def test_scan_run_becomes_a_working_workspace(browser, server):
+    """The whole path: open a run, import it, read the graph, then generate a report."""
+    _build_client()
+    page = browser.new_page(viewport={'width': 1440, 'height': 900})
+    console = []
+    page.on('console', lambda message: console.append('{}: {}'.format(message.type, message.text)))
+    page.on('pageerror', lambda error: console.append('pageerror: {}'.format(error)))
+    try:
+        page.goto('{}/engage'.format(server))
+        page.wait_for_selector('.ws-brand', timeout=20000)
+
+        # 1. Create an engagement from the scan run.
+        page.click('.ws-engsel')
+        page.click('text=From scan run…')
+        page.wait_for_selector('text=Engagement from a scan run', timeout=10000)
+        page.click('text=Create and import')
+        page.wait_for_selector('.eg', timeout=20000)
+
+        # 2. The engagement opened; the run is waiting for review.
+        page.wait_for_selector('.eg-bar__activity', timeout=20000)
+        page.click('.eg-bar__activity')
+        page.wait_for_selector('text=Ready for review', timeout=30000)
+        page.click('button:has-text("Commit change set")')
+        page.wait_for_selector('text=Committed as engagement revision', timeout=30000)
+        page.click('button:has-text("Done")')
+
+        # 3. The graph is now populated from the run's records.
+        page.wait_for_function(
+            "() => document.querySelectorAll('.react-flow__node').length > 0", timeout=30000)
+        node_count = page.eval_on_selector_all('.react-flow__node', 'els => els.length')
+        assert node_count >= 5, 'the run produced nodes on the canvas'
+
+        # 4. An advisory finding is reachable and attributed, not confirmed.
+        page.click('button[aria-label="Search"]')
+        page.fill('input[aria-label="Search entities"]', 'CVE-2015-3306')
+        page.click('.eg-result')
+        page.wait_for_selector('.eg-insp', timeout=10000)
+        inspector = page.inner_text('.eg-insp')
+        assert 'CVE-2015-3306' in inspector
+        lowered = inspector.lower()
+        assert 'potential' in lowered or 'unreviewed' in lowered, \
+            'an advisory match must not be presented as confirmed'
+
+        # 5. A report can be generated from the committed engagement.
+        page.click('button.eg-bar__report')
+        page.wait_for_selector('text=Generate draft', timeout=15000)
+        page.click('button:has-text("Generate draft")')
+        # The draft view appears once the snapshot is built: the narrative editor and review action.
+        page.wait_for_selector('#rd-narrative', timeout=40000)
+        page.wait_for_selector('button:has-text("Request review")', timeout=20000)
+        narrative = page.inner_text('#rd-narrative')
+        assert narrative is not None
+
+        # 6. No client-side errors along the way.
+        errors = [line for line in console if line.startswith('pageerror')]
+        assert not errors, 'the page reported errors:\n{}'.format('\n'.join(errors))
+    finally:
+        page.close()
+
+
+def test_the_workspace_never_offers_to_start_a_scan(browser, server):
+    """The page lists no discovery action, because scanning is a command-line decision."""
+    _build_client()
+    page = browser.new_page()
+    try:
+        page.goto('{}/engage'.format(server))
+        page.wait_for_selector('.ws-brand', timeout=20000)
+        body = page.inner_text('body').lower()
+        for forbidden in ('run scan', 'start scan', 'execute exploit', 'run exploit'):
+            assert forbidden not in body
+    finally:
+        page.close()

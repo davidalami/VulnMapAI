@@ -312,8 +312,10 @@ def reconcile(tx, normalized, import_id, artifact_evidence_id=None, resolutions=
                     'cveStatus': record.get('cveStatus'), 'epss': record.get('epss'),
                     'kev': record.get('kev'), 'exposure': record.get('exposure'),
                     'assetImportance': record.get('assetImportance'),
-                    'validation': 'unreviewed',
-                    'validationRationale': 'Imported result. Not yet reviewed.',
+                    'validation': 'potential' if record.get('cve') else 'unreviewed',
+                    'validationRationale': 'Imported advisory match. Not yet reviewed.'
+                                           if record.get('cve')
+                                           else 'Imported result. Not yet reviewed.',
                     'firstSeen': record['observedAt'], 'lastSeen': record['observedAt'],
                     'origin': 'import',
                 }))

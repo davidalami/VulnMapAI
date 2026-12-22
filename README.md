@@ -154,6 +154,55 @@ npx skills add davidalami/VulnMapAI
 
 Agents working in this checkout also read [AGENTS.md](AGENTS.md). The default skill is a batch scan that writes a run directory under `report/`. The interactive loop is a separate skill and waits for confirmation before each network action.
 
+## Engage workspace (UI)
+
+The same server also hosts **Engage**, a graph-based assessment workspace, at
+`http://localhost:1337/engage`. It turns a finished scan run into an engagement you can read,
+annotate and report on.
+
+```bash
+.venv/bin/python main.py --scope 10.10.10.0/24 --top_ports 500   # scan, then the viewer is up
+```
+
+Then open `http://localhost:1337/engage`, choose **Engagements → From scan run…**, pick a run,
+and the services, observations, ranked Metasploit candidates and advisories from that run appear
+as a graph. The engagement's permitted assets are the targets the run recorded, so nothing
+outside the scanned scope can be added.
+
+What the workspace does:
+
+- **Reads a run as evidence, not as verdicts.** An advisory becomes a *potential* finding, never
+  a confirmed one. Confirming needs supporting evidence or an explicit reviewer decision.
+- **Keeps a decision trail.** Validation, severity, disposition and remediation are separate
+  dimensions, and every change records who made it and why.
+- **Generates reports from an immutable snapshot.** A published version never changes when the
+  findings behind it do; a refresh creates a new version with the old one as its baseline.
+- **Has no way to start a scan.** Scanning stays a command-line decision. The API has no command
+  or execution route, and the page offers no discovery action.
+
+Roles are enforced by the server: an operator can record and draft, a reviewer can publish, and a
+reader sees published reports only. Engagements live in `report/engage-db.json`, which is not
+tracked.
+
+### Building the workspace client
+
+The client source is in `ui/`. It is already built into `ui/dist/`, so the page works from a
+fresh checkout. After changing anything under `ui/`:
+
+```bash
+cd ui && npm install --ignore-scripts && npm run build
+```
+
+`npm run typecheck` and `npm test` in `ui/` check the client and its own pure modules. The
+service-side tests are part of the main suite:
+
+```bash
+.venv/bin/python -m pytest tests/ -q --ignore=tests/integration_test.py
+```
+
+`tests/test_engage_e2e.py` drives the real client in headless Chromium against a real server, so
+it needs `pip install playwright` and a Chromium build; it skips itself when either is missing.
+
 ## Support
 If you find any bugs or have feature requests, please open an issue detailing the bug or feature.
 
