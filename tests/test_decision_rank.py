@@ -352,6 +352,28 @@ def test_exploit_target_records_the_ranking_method():
     assert unnamed.ranking == DecisionRankConstants.METHOD_NONE
 
 
+def test_unknown_service_is_not_ranked(monkeypatch):
+    # Finding.label falls back to 'unknown' when nothing was fingerprinted. Ranking that
+    # literal name still ran the decision model and recorded coverage as baseten-ranked,
+    # which claims a ranking no service ever received. No ranker may run at all.
+    import exploit.metasploit as metasploit
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError('ranker called for an unidentified service')
+
+    monkeypatch.setattr(metasploit, 'rank_modules_with_method', boom)
+    monkeypatch.setattr(metasploit, 'rank_modules', boom)
+    manager = ExploitManager()
+    manager.msf_index = INDEX
+
+    outcome = manager.exploit_target({'host': '10.0.0.5', 'port': 80}, 'unknown', '')
+
+    assert outcome.candidates == []
+    assert outcome.ranking == DecisionRankConstants.METHOD_NONE
+    assert manager.find_candidate_modules('unknown', '') == []
+    assert manager.find_candidate_modules('tcpwrapped', '') == []
+
+
 def test_manager_ranks_through_the_decision_model(monkeypatch):
     manager = ExploitManager()
     manager.msf_index = INDEX
