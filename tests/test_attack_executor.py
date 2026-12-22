@@ -322,6 +322,23 @@ def test_run_allows_an_authorized_auxiliary_candidate_without_version_confirmati
     assert finding.to_dict()['runs'] == finding.runs
 
 
+def test_repeated_runs_accumulate_on_the_finding():
+    executor, state, _manager = build(
+        authorized_modules=[MODULE],
+        runs=[ExploitRun(path=MODULE, session=False, detail='opened no session')],
+    )
+    executor.execute(Action(kind=ACTION_SCAN, host=HOST))
+
+    executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
+    executor.execute(Action(kind=ACTION_RUN_EXPLOIT, host=HOST, port=21, module=MODULE))
+
+    finding = state.findings[(HOST, 21, 'tcp')]
+    assert finding.runs == [
+        {'module': MODULE, 'session': False, 'detail': 'opened no session'},
+        {'module': MODULE, 'session': False, 'detail': 'opened no session'},
+    ]
+
+
 def test_run_with_no_session_is_reported_and_is_not_a_proof_of_concept():
     executor, state, _ = build(
         authorized_modules=[MODULE],

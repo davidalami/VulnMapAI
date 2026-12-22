@@ -284,7 +284,9 @@ class ActionExecutor:
             target, service, version, authorized_modules=[action.module], cpe=discovery.cpe)
 
         proof = outcome.proof_of_concept()
-        discovery.runs = [run_record(run) for run in outcome.runs]
+        # Append, never replace: an assessment may run several modules against one
+        # service, and every attempt stays on the finding.
+        discovery.runs = [*discovery.runs, *[run_record(run) for run in outcome.runs]]
         self.state.record_proof_of_concept(action.host, action.port, proof, discovery.protocol)
         if proof is None:
             return ExecutionResult([AttackModeConstants.RUN_NO_SESSION.format(
