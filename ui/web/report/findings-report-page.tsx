@@ -24,8 +24,17 @@ export function statusChip(record: ReportRecord) {
   }
 }
 
-/** Renders one report version. Pure: the same record and template always give the same output. */
-export function FindingsReport({ record, template }: { record: ReportRecord; template: ReportTemplate }) {
+/**
+ * Renders one report version. Pure: the same record and template always give the same output.
+ *
+ * `inApp` decides what a contents link does. In the workspace the hash is the route, so writing
+ * `#kr-sec-...` would make the shell's hashchange handler read that fragment as an engagement id
+ * and navigate away from the report. Inside the app a click scrolls instead; the standalone
+ * export keeps real anchors, because there the hash means nothing else.
+ */
+export function FindingsReport({ record, template, inApp = false }: {
+  record: ReportRecord; template: ReportTemplate; inApp?: boolean;
+}) {
   const s = record.snapshot;
   if (!s) return null;
   const render: Record<ReportSectionType, () => ReactNode> = {
@@ -71,7 +80,20 @@ export function FindingsReport({ record, template }: { record: ReportRecord; tem
       {sections.length > 4 ? (
         <nav className="kr-toc" aria-label="Contents">
           <h2>Contents</h2>
-          <ol>{sections.map((sec, i) => <li key={sec.type}><a href={`#kr-sec-${sec.type}`}>{i + 1}. {sec.title}</a></li>)}</ol>
+          <ol>{sections.map((sec, i) => (
+            <li key={sec.type}>
+              <a
+                href={`#kr-sec-${sec.type}`}
+                onClick={(event) => {
+                  if (!inApp) return;
+                  // Keep the route hash intact; scroll to the section instead.
+                  event.preventDefault();
+                  document.getElementById(`kr-sec-${sec.type}`)
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+              >{i + 1}. {sec.title}</a>
+            </li>
+          ))}</ol>
         </nav>
       ) : null}
       {sections.map((sec, i) => (
@@ -153,7 +175,7 @@ export function ReportPage({ engagementId, reportId }: { engagementId: string; r
         {error ? <ErrorBanner error={error} onRetry={load} /> : null}
         {!record && !error ? <Loading label="Loading report…" /> : null}
         {record && !record.snapshot ? <p className="kit-secondary">This report has no snapshot yet ({record.status}).</p> : null}
-        {record && template ? <FindingsReport record={record} template={template} /> : null}
+        {record && template ? <FindingsReport record={record} template={template} inApp /> : null}
       </div>
     </div>
   );

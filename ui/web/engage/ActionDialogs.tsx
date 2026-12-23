@@ -16,10 +16,17 @@ import { afterWrite, nodeById, useEngage } from "./engage-store.ts";
 const close = () => useEngage.getState().openDialog(null);
 
 /** Conflict responses offer a reload instead of silently overwriting someone else's change. */
-function FormError({ error }: { error: unknown }) {
+function FormError({ error, onReload }: { error: unknown; onReload?: () => void }) {
   if (!error) return null;
   const conflict = error instanceof ApiFailure && error.kind === "conflict";
-  return <ErrorBanner error={error} action={conflict ? <Button small icon="refresh" onClick={() => { void afterWrite(); }}>Reload latest</Button> : undefined} />;
+  // Reloading means discarding this form's values for the committed ones, so the user can see
+  // the other operator's change before deciding what to do. Refreshing the graph alone leaves
+  // the stale text in the inputs and invites the same overwrite again.
+  const reload = () => {
+    if (onReload) onReload();
+    void afterWrite();
+  };
+  return <ErrorBanner error={error} action={conflict ? <Button small icon="refresh" onClick={reload}>Reload latest</Button> : undefined} />;
 }
 
 function Footer({ busy, onSubmit, label, disabled }: { busy: boolean; onSubmit: () => void; label: string; disabled?: boolean }) {
@@ -109,6 +116,11 @@ function EditFinding({ nodeId }: { nodeId: string }) {
   const found = useNode(nodeId, "finding");
   const engagementId = useEngage((s) => s.engagementId)!;
   const f = found?.entity as Finding | undefined;
+  // The revision is captured with the values, not read live. A revision event can refresh the
+  // graph while this dialog is open; if the form then submitted the refreshed revision with its
+  // own older text, the server's concurrency check would pass and quietly overwrite the other
+  // operator's change. Submitting the captured revision turns that into a visible conflict.
+  const [baseline, setBaseline] = useState(() => f?.revision ?? 0);
   const [form, setForm] = useState({
     title: f?.title ?? "", severity: f?.severity ?? "unknown", severityRationale: "", description: f?.description ?? "", impact: f?.impact ?? "",
     recommendation: f?.recommendation ?? "", limitations: f?.limitations ?? "", exposure: f?.exposure ?? "unknown", assetImportance: f?.assetImportance ?? "unknown",
@@ -117,9 +129,18 @@ function EditFinding({ nodeId }: { nodeId: string }) {
   if (!f) return null;
   const set = (patch: Partial<typeof form>) => setForm((cur) => ({ ...cur, ...patch }));
   const severityChanged = form.severity !== f.severity;
+  // Explicit reload: take the committed finding's values and revision, discarding this form's.
+  const reload = () => {
+    setForm({
+      title: f.title, severity: f.severity, severityRationale: "", description: f.description,
+      impact: f.impact, recommendation: f.recommendation, limitations: f.limitations,
+      exposure: f.exposure, assetImportance: f.assetImportance,
+    });
+    setBaseline(f.revision);
+  };
   const save = () => submit.run(async () => {
     const { severityRationale, ...rest } = form;
-    await api.updateFinding(engagementId, f.id, { ...rest, ...(severityChanged ? { severityRationale } : {}), expectedRevision: f.revision });
+    await api.updateFinding(engagementId, f.id, { ...rest, ...(severityChanged ? { severityRationale } : {}), expectedRevision: baseline });
     await afterWrite();
     toast.ok("Finding updated");
     close();
@@ -127,7 +148,7 @@ function EditFinding({ nodeId }: { nodeId: string }) {
   return (
     <Dialog title="Edit severity and description" subtitle={f.title} width={640} onClose={close} busy={submit.busy} footer={<Footer busy={submit.busy} onSubmit={save} label="Save changes" />}>
       <div className="kit-stack">
-        <FormError error={submit.error} />
+        <FormError error={submit.error} onReload={reload} />
         <Field label="Title" error={submit.fields.title}>{(p) => <input {...p} className="kit-input" value={form.title} onChange={(e) => set({ title: e.target.value })} />}</Field>
         <div className="kit-row" style={{ alignItems: "flex-start" }}>
           <div className="kit-grow"><Field label="Severity">{(p) => <select {...p} className="kit-select" value={form.severity} onChange={(e) => set({ severity: e.target.value as Severity })}>{SEVERITIES.map((s) => <option key={s} value={s}>{titleCase(s)}</option>)}</select>}</Field></div>
@@ -277,12 +298,20 @@ function UpdateRemediation({ nodeId }: { nodeId: string }) {
   const found = useNode(nodeId, "remediation");
   const engagementId = useEngage((s) => s.engagementId)!;
   const r = found?.entity as Remediation | undefined;
+  // Captured with the values, for the reason given in EditFinding: a live revision would let a
+  // stale form overwrite another operator's change instead of reporting a conflict.
+  const [baseline, setBaseline] = useState(() => r?.revision ?? 0);
   const [form, setForm] = useState({ status: r?.status ?? "open", owner: r?.owner ?? "", dueDate: toDateInput(r?.dueDate), outcome: r?.outcome ?? "", verification: r?.verification ?? "unverified", recommendation: r?.recommendation ?? "" });
   const submit = useSubmit();
   if (!r) return null;
   const set = (patch: Partial<typeof form>) => setForm((cur) => ({ ...cur, ...patch }));
+  const reload = () => {
+    setForm({ status: r.status, owner: r.owner ?? "", dueDate: toDateInput(r.dueDate), outcome: r.outcome,
+              verification: r.verification, recommendation: r.recommendation });
+    setBaseline(r.revision);
+  };
   const save = () => submit.run(async () => {
-    await api.updateRemediation(engagementId, r.id, { ...form, dueDate: fromDateInput(form.dueDate), expectedRevision: r.revision });
+    await api.updateRemediation(engagementId, r.id, { ...form, dueDate: fromDateInput(form.dueDate), expectedRevision: baseline });
     await afterWrite();
     toast.ok("Remediation updated");
     close();
@@ -290,7 +319,7 @@ function UpdateRemediation({ nodeId }: { nodeId: string }) {
   return (
     <Dialog title="Update remediation" subtitle={r.recommendation} onClose={close} busy={submit.busy} footer={<Footer busy={submit.busy} onSubmit={save} label="Save changes" />}>
       <div className="kit-stack">
-        <FormError error={submit.error} />
+        <FormError error={submit.error} onReload={reload} />
         <div className="kit-row" style={{ alignItems: "flex-start" }}>
           <div className="kit-grow"><Field label="Status">{(p) => <select {...p} className="kit-select" value={form.status} onChange={(e) => set({ status: e.target.value as Remediation["status"] })}>{REMEDIATION_STATES.map((s) => <option key={s} value={s}>{titleCase(s)}</option>)}</select>}</Field></div>
           <div className="kit-grow"><Field label="Verification" error={submit.fields.verification}>{(p) => <select {...p} className="kit-select" value={form.verification} onChange={(e) => set({ verification: e.target.value as Remediation["verification"] })}>{VERIFICATION_STATES.map((s) => <option key={s} value={s}>{s === "verified-retest" ? "Verified by retest" : s === "claimed" ? "Fix claimed" : "Unverified"}</option>)}</select>}</Field></div>

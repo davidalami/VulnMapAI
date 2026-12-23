@@ -15,8 +15,8 @@ import json
 import threading
 
 from engage.core import (
-    ApiError, bump, commit, get_doc, history_entry, invalid, new_id, not_found, only_fields,
-    require_permission, sha256,
+    ApiError, bump, can, commit, forbidden, get_doc, history_entry, invalid, new_id,
+    not_found, only_fields, require_permission, sha256,
 )
 from engage.evidence import MAX_ARTIFACT_BYTES, store_evidence
 from engage.findings import blank_finding
@@ -612,8 +612,16 @@ def list_imports(ctx, user, engagement_id):
 
     Returns:
         list: Import jobs, newest first.
+
+    Raises:
+        ApiError: 403 without `graph.read`.
+
+    An import plan names assets, ports, finding titles and conflicting values, so it is graph
+    content, not metadata. A reader who cannot see the graph must not see it either.
     """
     doc = get_doc(ctx, user, engagement_id)
+    if not can(user, 'graph.read'):
+        raise forbidden('Not permitted to read the graph.')
     jobs = [public_job(job) for job in doc['imports'].values()]
     jobs.sort(key=lambda item: item['createdAt'], reverse=True)
     return jobs
@@ -629,8 +637,13 @@ def read_import(ctx, user, engagement_id, import_id):
 
     Returns:
         dict: The public job.
+
+    Raises:
+        ApiError: 403 without `graph.read`, 404 for an unknown import.
     """
     doc = get_doc(ctx, user, engagement_id)
+    if not can(user, 'graph.read'):
+        raise forbidden('Not permitted to read the graph.')
     job = doc['imports'].get(import_id)
     if job is None:
         raise not_found()

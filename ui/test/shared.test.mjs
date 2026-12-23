@@ -182,3 +182,12 @@ test("route: report links keep both identifiers, and other modes are recognised"
   assert.deepEqual(at("/engage", "#/chat"), { mode: "chat" });
   assert.deepEqual(at("/engage", "#/canvas"), { mode: "canvas" });
 });
+
+test("route: a report section fragment is not a route", () => {
+  // The report's contents links used to write `#kr-sec-summary`, which parseRoute read as an
+  // engagement id and navigated away from the report. The app now scrolls instead of writing
+  // that fragment, so this pins the shape the router must not be given.
+  const at = (pathname, hash) => parseRoute({ pathname, hash });
+  assert.deepEqual(at("/engage", "#kr-sec-summary"), { mode: "engage", engagementId: "kr-sec-summary" },
+    "a bare fragment is read as an engagement id, which is why the app must not write one");
+});

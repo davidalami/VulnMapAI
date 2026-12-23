@@ -426,7 +426,10 @@ def update_remediation(ctx, user, engagement_id, remediation_id, body):
             if owner != remediation['owner']:
                 changes.append('owner → {}'.format(owner or 'unassigned'))
             remediation['owner'] = owner
-        if body.get('dueDate') is not None:
+        # A due date can be cleared, so presence decides whether this is an update: `null` means
+        # "remove the deadline", and only an absent key means "leave it alone". Testing the value
+        # for None conflated the two and silently kept the old date.
+        if 'dueDate' in body:
             due = iso_date(body['dueDate'], 'Due date')
             if due != remediation['dueDate']:
                 changes.append('due date → {}'.format(due[:10] if due else 'none'))

@@ -581,3 +581,76 @@ def test_csv_export_neutralizes_spreadsheet_formulas():
     row = csv.split('\r\n')[1]
     assert '"\'=HYPERLINK(""http://x"")"' in row
     assert "'+1" in row and "'@a" in row and "'-x" in row
+
+
+def test_clearing_a_due_date_clears_it_but_omitting_it_keeps_it(store):
+    """`null` means remove the deadline; an absent key means leave it alone."""
+    ctx, engagement_id = store
+    finding = _by_title(ctx, engagement_id, 'finding', 'Web server version')
+    operator = _user(ctx, 'usr_operator')
+    assigned = assign_remediation(ctx, operator, engagement_id, finding['id'], {
+        'recommendation': 'Upgrade to the maintained release.', 'owner': 'Platform team',
+        'dueDate': '2027-01-15'})
+    remediation = assigned['remediation']
+    assert remediation['dueDate']
+
+    cleared = update_remediation(ctx, operator, engagement_id, remediation['id'], {
+        'dueDate': None, 'expectedRevision': remediation['revision']})
+    assert cleared['dueDate'] is None, 'clearing a due date must clear it'
+
+    # The linked finding reflects the cleared deadline rather than the old one.
+    linked = next(item for item in _entities(ctx, engagement_id, 'finding')
+                  if item['id'] == finding['id'])
+    assert linked['dueDate'] is None
+
+    redated = update_remediation(ctx, operator, engagement_id, remediation['id'], {
+        'dueDate': '2027-02-01', 'expectedRevision': cleared['revision']})
+    assert redated['dueDate'] is not None
+    assert redated['dueDate'] != cleared['dueDate']
+
+    # An update that does not mention the field must not disturb it.
+    renamed = update_remediation(ctx, operator, engagement_id, remediation['id'], {
+        'owner': 'Security operations', 'expectedRevision': redated['revision']})
+    assert renamed['dueDate'] == redated['dueDate'], 'omitting the field must keep the deadline'
+
+
+def test_a_scoped_report_excludes_evidence_that_belongs_to_another_asset(store):
+    """Evidence has no assetId, so its scope comes from what it relates to.
+
+    A report scoped to one asset must not publish another asset's evidence title or remediation
+    text through its graph labels.
+    """
+    from engage.evidence import add_evidence
+
+    ctx, engagement_id = store
+    operator = _user(ctx, 'usr_operator')
+    doc = ctx.db['engagements'][engagement_id]
+    assets = [entity for entity in doc['entities'].values() if entity['kind'] == 'asset']
+    first, second = assets[0], assets[1]
+    # Give the second asset a service of its own, so evidence can attach to it alone.
+    run_import_sync(ctx, operator, engagement_id, None, 'second-asset.json', json.dumps({
+        'format': 'vulnmapai-fixture', 'version': 1, 'tool': 'test',
+        'records': [{'type': 'service', 'asset': second['identifier'], 'port': 22,
+                     'transport': 'tcp', 'name': 'ssh', 'product': 'OpenSSH', 'version': '9.6p1',
+                     'confidence': 'high', 'observedAt': '2026-01-01T00:00:00+00:00'}]}))
+    doc = ctx.db['engagements'][engagement_id]
+    other_service = next(node for node in doc['nodes'].values()
+                         if doc['entities'][node['entityId']].get('assetId') == second['id'])
+    add_evidence(ctx, operator, engagement_id, {
+        'title': 'EVIDENCE-ONLY-FOR-SECOND-ASSET', 'source': 'test',
+        'contentText': 'applies to the excluded asset only',
+        'links': [{'nodeId': other_service['id'], 'relationship': 'describes'}]})
+
+    doc = ctx.db['engagements'][engagement_id]
+    template, options = validate_options(doc, {
+        'templateId': 'technical-assessment', 'title': 'Scoped to one asset',
+        'scope': {'mode': 'selected', 'assetIds': [first['id']]}, 'include': {'graph': True}})
+    snapshot = build_snapshot(
+        doc, operator, options, template, 'rep_scoped',
+        graph_view={'positions': {node['id']: {'x': 1, 'y': 1} for node in doc['nodes'].values()}},
+        now='2026-12-22T12:00:00.000Z', correlation_id='cor_scoped')
+
+    assert snapshot['scope']['includedAssets'] == [first['identifier']]
+    labels = json.dumps(snapshot.get('graphSnapshotReference') or {})
+    assert 'EVIDENCE-ONLY-FOR-SECOND-ASSET' not in labels, \
+        'evidence linked only to an excluded asset must not reach a scoped report'

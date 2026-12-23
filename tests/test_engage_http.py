@@ -210,6 +210,29 @@ def test_evidence_bytes_are_only_ever_delivered_as_json(client):
     assert content.get_json()['content'] == '<script>alert(1)</script>'
 
 
+def test_a_non_utf8_text_artifact_keeps_its_exact_bytes(client):
+    """A latin-1 or UTF-16 upload must not be rewritten, or its own hash will not verify."""
+    import base64 as _b64
+
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    raw = b'caf\xe9'  # latin-1, not valid UTF-8
+    added = client.post('/api/engagements/{}/evidence'.format(engagement_id), json={
+        'title': 'Windows-1252 log', 'source': 'test', 'mediaType': 'text/plain',
+        'contentBase64': _b64.b64encode(raw).decode()}).get_json()
+    evidence = added['evidence']
+    assert evidence['byteSize'] == len(raw)
+
+    verified = client.post('/api/engagements/{}/evidence/{}/verify'.format(
+        engagement_id, evidence['id'])).get_json()
+    assert verified['match'] is True, 'an untouched artifact must verify against its own hash'
+
+    content = client.get('/api/engagements/{}/evidence/{}/content'.format(
+        engagement_id, evidence['id'])).get_json()
+    assert content['encoding'] == 'base64'
+    assert _b64.b64decode(content['content']) == raw, 'the original bytes must be recoverable'
+
+
 # ---------------------------------------------------------------- report lifecycle
 
 
@@ -458,6 +481,24 @@ def test_a_run_is_imported_into_the_graph_through_the_normal_pipeline(run_client
     assert finding['entity']['cve'] == ['CVE-2015-3306']
 
 
+def test_a_reader_cannot_read_import_plans(run_client):
+    """An import plan names assets, ports and finding titles, so it needs graph.read."""
+    _as(run_client, 'usr_operator')
+    engagement_id = _engagement(run_client, scope=('192.0.2.0/24',))
+    started = run_client.post('/api/engagements/{}/imports'.format(engagement_id),
+                              json={'runId': '20260101T000000000000Z'})
+    assert started.status_code == 201
+    job_id = started.get_json()['id']
+
+    _as(run_client, 'usr_reader')
+    listed = run_client.get('/api/engagements/{}/imports'.format(engagement_id))
+    assert listed.status_code == 403, 'a reader must not see import plans'
+    one = run_client.get('/api/engagements/{}/imports/{}'.format(engagement_id, job_id))
+    assert one.status_code == 403
+    # The refusal must not leak the plan in its body.
+    assert 'ProFTPD' not in one.get_data(as_text=True)
+
+
 def test_importing_the_same_run_twice_changes_nothing(run_client):
     _as(run_client, 'usr_operator')
     engagement_id = _engagement(run_client, scope=('192.0.2.0/24',))
@@ -585,3 +626,54 @@ def test_a_role_without_module_run_is_refused_over_http(client):
     assert response.status_code == 403
     # The refusal names the permission rather than the route being absent.
     assert 'module.run' in response.get_data(as_text=True)
+
+
+def test_a_slow_save_cannot_replace_a_newer_one(tmp_path, monkeypatch):
+    """A write that started first must not land last and lose a later edit.
+
+    The debounce cancels a pending timer but cannot stop a write already running, so two saves
+    can overlap. Without serialization the older one reaches os.replace last and the file goes
+    backwards.
+    """
+    import json as _json
+    import os
+    import threading
+
+    from engage.core import Context
+
+    data_file = tmp_path / 'engage-db.json'
+    ctx = Context(data_file=str(data_file))
+
+    older_started = threading.Event()
+    release_older = threading.Event()
+    real_replace = os.replace
+    calls = {'n': 0}
+
+    def slow_replace(src, dst):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            # First write pauses before publishing, so a second save can overtake it.
+            older_started.set()
+            release_older.wait(timeout=5)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, 'replace', slow_replace)
+
+    ctx.db['engagements']['eng_older'] = {'meta': {'revision': 1}}
+    first = threading.Thread(target=ctx.save_now)
+    first.start()
+    assert older_started.wait(timeout=5)
+
+    ctx.db['engagements']['eng_newer'] = {'meta': {'revision': 1}}
+    second = threading.Thread(target=ctx.save_now)
+    second.start()
+    # The second writer blocks on the lock while the first is paused, which is the fix. Release
+    # the first, then join both, so the assertion reads the final file rather than a mid-race one.
+    release_older.set()
+    second.join(timeout=5)
+    first.join(timeout=5)
+    assert not first.is_alive() and not second.is_alive()
+
+    saved = _json.loads(data_file.read_text(encoding='utf-8'))
+    assert 'eng_newer' in saved['engagements'], \
+        'the later save must survive; an older writer must not overwrite it'

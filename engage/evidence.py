@@ -107,8 +107,19 @@ def store_evidence(tx, title, filename, media_type, data, source, limitations=''
     from engage.graph import create_entity
     entity = create_entity(tx, 'evidence', evidence, with_node=with_node)
     if is_text_type(media):
-        tx.doc['artifacts'][entity['id']] = {'encoding': 'utf8', 'original': data.decode('utf-8', 'replace'),
-                                             'derivative': None}
+        # Text is stored decoded so it can be shown and redacted, but only when the bytes really
+        # are UTF-8. Decoding with 'replace' would store altered text while contentHash and
+        # byteSize describe the original, so verification would fail immediately and the
+        # original bytes would be unrecoverable. Anything else is kept byte-exact as base64.
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            tx.doc['artifacts'][entity['id']] = {
+                'encoding': 'base64', 'original': base64.b64encode(data).decode('ascii'),
+                'derivative': None}
+        else:
+            tx.doc['artifacts'][entity['id']] = {'encoding': 'utf8', 'original': text,
+                                                 'derivative': None}
     else:
         tx.doc['artifacts'][entity['id']] = {'encoding': 'base64',
                                              'original': base64.b64encode(data).decode('ascii'),

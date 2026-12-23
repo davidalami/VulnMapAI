@@ -482,6 +482,11 @@ def build_snapshot(doc, user, options, template, report_id, graph_view=None, now
     if options['include']['graph'] and isinstance(graph_view, dict) and isinstance(graph_view.get('positions'), dict):
         asset_ids = {item['id'] for item in assets}
         positions = graph_view['positions']
+        # Evidence and remediation carry no assetId: they attach to whatever they describe. Their
+        # inclusion is therefore decided by what they relate to, not by their own fields, or a
+        # report scoped to one asset would publish another asset's evidence titles and
+        # remediation text through its graph labels.
+        in_scope_entity_ids = _scoped_entity_ids(doc, asset_ids)
         in_scope = []
         for node in doc['nodes'].values():
             entity = doc['entities'][node['entityId']]
@@ -491,7 +496,8 @@ def build_snapshot(doc, user, options, template, report_id, graph_view=None, now
             elif entity.get('assetId'):
                 if entity['assetId'] in asset_ids:
                     in_scope.append(node)
-            else:
+            elif entity['id'] in in_scope_entity_ids:
+                # Reached through a relationship to something in scope.
                 in_scope.append(node)
         visible_ids = graph_view.get('visibleNodeIds')
         visible = set(visible_ids) if isinstance(visible_ids, list) else {node['id'] for node in in_scope}
@@ -618,6 +624,64 @@ def build_snapshot(doc, user, options, template, report_id, graph_view=None, now
                                       if key != 'snapshotHash'}
     snapshot['generationMetadata']['snapshotHash'] = sha256(canonical_json(hashable))
     return snapshot
+
+
+def _scoped_entity_ids(doc, asset_ids):
+    """
+    Finds entities that belong to a report scope through their relationships.
+
+    Evidence and remediation records carry no `assetId`, so a report scoped to selected assets
+    cannot decide their inclusion from their own fields. They are in scope when they relate,
+    directly or through one hop (evidence that verifies a remediation, for instance), to
+    something that is: an in-scope asset, or an entity that belongs to one.
+
+    Args:
+        doc (dict): Engagement document.
+        asset_ids (set): Assets the report covers.
+
+    Returns:
+        set: Entity ids in scope by relationship.
+    """
+    in_scope = set()
+    for entity in doc['entities'].values():
+        if entity['kind'] == 'asset' and entity['id'] in asset_ids:
+            in_scope.add(entity['id'])
+        elif entity.get('assetId') in asset_ids:
+            in_scope.add(entity['id'])
+    node_of = {node['id']: node['entityId'] for node in doc['nodes'].values()}
+    # Two passes reach evidence that verifies a remediation that addresses an in-scope finding.
+    for _ in range(2):
+        grew = False
+        for edge in doc['edges'].values():
+            source = node_of.get(edge['sourceNodeId'])
+            target = node_of.get(edge['targetNodeId'])
+            if source is None or target is None:
+                continue
+            for near, far in ((source, target), (target, source)):
+                if near in in_scope and far not in in_scope and _scoped_by_relationship(doc, far):
+                    in_scope.add(far)
+                    grew = True
+        if not grew:
+            break
+    return in_scope
+
+
+def _scoped_by_relationship(doc, entity_id):
+    """
+    Says whether an entity may be pulled into scope by a relationship alone.
+
+    Only evidence and remediation do this: every other kind either carries an assetId or is a
+    target in its own right, and pulling those in by association would widen a scoped report.
+
+    Args:
+        doc (dict): Engagement document.
+        entity_id (str): Entity to test.
+
+    Returns:
+        bool: True when the kind is included by relationship.
+    """
+    entity = doc['entities'].get(entity_id)
+    return entity is not None and entity['kind'] in ('evidence', 'remediation')
 
 
 def _natural_asset_key(asset):

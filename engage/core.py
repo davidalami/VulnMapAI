@@ -318,27 +318,40 @@ class Context:
         return False
 
     def save_now(self):
-        """Writes the database to disk through a temporary file and a rename."""
+        """
+        Writes the database to disk through a temporary file and a rename.
+
+        The whole write is serialized and the snapshot is taken inside the lock. Two writes can
+        otherwise overlap — the debounce timer is cancelled but a write already running is not
+        stopped — and the older one can reach `os.replace` last, replacing a newer file with an
+        older state and silently losing committed edits on the next read.
+
+        The snapshot is serialized under the lock, so the bytes written are a consistent view
+        rather than a structure another thread may be mutating mid-dump.
+        """
         if not self.data_file:
             return
-        try:
-            directory = os.path.dirname(self.data_file)
-            if directory:
-                os.makedirs(directory, exist_ok=True)
-            descriptor, tmp_name = tempfile.mkstemp(prefix='.engage-db.', dir=directory or '.')
+        with self._lock:
             try:
-                with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
-                    json.dump(self.db, handle)
-                os.replace(tmp_name, self.data_file)
-            except BaseException:
+                directory = os.path.dirname(self.data_file)
+                if directory:
+                    os.makedirs(directory, exist_ok=True)
+                # Serialize while holding the lock, so this write carries one coherent state.
+                payload = json.dumps(self.db)
+                descriptor, tmp_name = tempfile.mkstemp(prefix='.engage-db.', dir=directory or '.')
                 try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
-        except OSError as error:
-            self.stats['storageErrors'] += 1
-            print('[engage] could not write {}: {}'.format(self.data_file, error))
+                    with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+                        handle.write(payload)
+                    os.replace(tmp_name, self.data_file)
+                except BaseException:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
+            except (OSError, ValueError, TypeError) as error:
+                self.stats['storageErrors'] += 1
+                print('[engage] could not write {}: {}'.format(self.data_file, error))
 
     def save(self):
         """Schedules a debounced write, so a burst of edits costs one file write."""
