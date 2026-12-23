@@ -351,7 +351,7 @@ function ActionsTab({ node }: { node: GraphNode }) {
           </Section>
         );
       })}
-      <p className="kit-small kit-muted">These are reviewed, operator-initiated actions. None of them runs a command or tests an asset.</p>
+      <p className="kit-small kit-muted">These are reviewed, operator-initiated actions. Only two touch an asset: approved discovery and running a module you name — both re-check the target against this engagement&apos;s scope before they start.</p>
     </>
   );
 }

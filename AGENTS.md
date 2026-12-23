@@ -52,7 +52,7 @@ The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_disc
 ## Engage workspace
 
 The Flask app also serves a graph-based assessment workspace at `/engage`, backed by the
-`engage/` package. It reads finished run directories; it never starts a scan.
+`engage/` package. It reads finished run directories and never starts a scan by itself.
 
 - A run becomes an engagement through `Engage → From scan run…`, or by posting `runId` to
   `POST /api/engagements/<id>/imports`. The engagement's permitted assets are the run's
@@ -60,8 +60,13 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
 - `engage/run_adapter.py` maps a run onto the same normalized records the importers use, so a
   real scan is reconciled exactly like an imported artifact. Advisories become **potential**
   findings; never report one as confirmed without evidence or a reviewer decision.
-- The workspace API has no command or execution route, and none may be added. If a user asks for
-  scanning from the UI, that is a product decision to raise, not a route to bolt on.
+- Two workspace operations touch the network, and both are closed vocabularies rather than
+  command runners: `engage/discovery.py` (an nmap discovery run) and `engage/execution.py`
+  (one Metasploit module the operator names). Each re-checks the target against the
+  engagement's permitted assets at the point of effect and refuses a hostname. A module run
+  records evidence always, and records a finding only when a session actually opens.
+- There is no command or shell route, and none may be added. A request to run an arbitrary
+  command or scan an arbitrary target is a product decision to raise, not a route to bolt on.
 - The client source is `ui/`. Rebuild it with `cd ui && npm run build` after any change there.
   `ui/dist/` is gitignored, so a fresh checkout needs that build before `/engage` will load.
 - `report/engage-db.json` is the workspace database and is not tracked.

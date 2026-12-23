@@ -90,7 +90,7 @@ export const ROLES = ["operator", "reviewer", "remediation-owner", "reader", "ad
 export type Role = (typeof ROLES)[number];
 
 export const PERMISSIONS = [
-  "engagement.create", "graph.read", "asset.add", "import.run", "note.write",
+  "engagement.create", "graph.read", "asset.add", "import.run", "module.run", "note.write",
   "evidence.add", "evidence.review", "evidence.redact", "evidence.read-original",
   "finding.write", "finding.review", "finding.confirm-by-decision",
   "remediation.write", "report.draft", "report.publish", "export.data",
@@ -98,9 +98,9 @@ export const PERMISSIONS = [
 export type Permission = (typeof PERMISSIONS)[number];
 
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
-  "operator": ["engagement.create", "graph.read", "asset.add", "import.run", "note.write", "evidence.add",
-    "evidence.redact", "evidence.read-original", "finding.write", "finding.review", "remediation.write",
-    "report.draft", "export.data"],
+  "operator": ["engagement.create", "graph.read", "asset.add", "import.run", "module.run", "note.write",
+    "evidence.add", "evidence.redact", "evidence.read-original", "finding.write", "finding.review",
+    "remediation.write", "report.draft", "export.data"],
   "reviewer": ["graph.read", "note.write", "evidence.review", "evidence.redact", "evidence.read-original",
     "finding.review", "finding.confirm-by-decision", "report.draft", "report.publish", "export.data"],
   "remediation-owner": ["graph.read", "note.write", "remediation.write"],

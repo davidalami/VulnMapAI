@@ -96,7 +96,12 @@ def candidates_for(doc, node, limit=50):
         return {'product': '', 'version': '', 'source': MODULE_SOURCE, 'note': NO_PRODUCT,
                 'candidates': [], 'recordedFindingId': None}
     rows = shortlist_modules(list(_index()), product, version, cpe)
-    rows.sort(key=lambda row: (-row.get('heuristic', 0), not row.get('version_confirmed'), row['path']))
+    # The shortlist widens to a product's parts so modules filed under "ssh" or "ftp" are not
+    # lost, which also pulls in other daemons in the same family. Without the decision model to
+    # judge them, keep the modules that name this product when any do — the same focus the batch
+    # scanner's heuristic fallback applies — so the listing does not bury the real candidates.
+    preferred = [row for row in rows if row.get('label_match')] or rows
+    preferred.sort(key=lambda row: (-row.get('heuristic', 0), not row.get('version_confirmed'), row['path']))
     candidates = [{
         'path': row['path'],
         'name': row.get('name') or row['path'],
@@ -104,7 +109,7 @@ def candidates_for(doc, node, limit=50):
         'versionConfirmed': bool(row.get('version_confirmed')),
         'relevance': _relevance(row),
         'alreadyRecordedFindingId': doc['keys'].get('msf|{}|{}'.format(node['entity']['id'], row['path'])),
-    } for row in rows[:limit]]
+    } for row in preferred[:limit]]
     return {
         'product': product,
         'version': version,
@@ -149,6 +154,7 @@ MODULE_SOURCE = 'Local Metasploit module index'
 MATCH_NOTE = ('Modules are matched by product name in their name and description, then ranked by a '
               'local heuristic. "Version confirmed" means the discovered version text appears in '
               'the module, which is a reference — not a test that the target is exploitable. '
-              'Nothing here runs or authorizes a module.')
+              'Recording one is a reference; running one is your authorization, and the server '
+              're-checks the target against this engagement\'s scope before it launches.')
 
 NO_PRODUCT = 'No product has been observed for this entity, so no module can be matched to it.'

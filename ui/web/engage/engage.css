@@ -246,3 +246,13 @@
   .eg-bar__activity { flex: 1 1 0; }
   .eg-import-counts { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* Module-run transcript: the executed commands and Metasploit's own output. */
+.eg-transcript { border: 1px solid var(--kit-border); border-radius: var(--kit-radius-control); background: var(--kit-surface-raised); padding: var(--kit-space-2) var(--kit-space-3); }
+.eg-transcript > summary { cursor: pointer; font-size: var(--kit-text-md); }
+.eg-transcript__body {
+  margin: 6px 0 0; padding: var(--kit-space-2); max-height: 260px; overflow: auto;
+  border-radius: var(--kit-radius-sm); background: var(--kit-surface-sunken, var(--kit-surface));
+  border: 1px solid var(--kit-border); font-size: var(--kit-text-xs); line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word;
+}

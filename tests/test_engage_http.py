@@ -110,7 +110,7 @@ def test_denied_attempts_are_recorded(client):
 
 
 def test_no_command_execution_surface_exists(client):
-    """Discovery is a closed operation, not a command runner."""
+    """Discovery and a module run are closed operations, not a command runner."""
     _as(client, 'usr_operator')
     engagement_id = _engagement(client)
     for path in ('/api/execute', '/api/command', '/api/actions/run',
@@ -120,10 +120,12 @@ def test_no_command_execution_surface_exists(client):
         response = client.post(path, json={'command': 'id'})
         assert response.status_code in (404, 405), path
     capabilities = client.get('/api/capabilities').get_json()
-    # Exactly one operation is exposed, and it carries a bounded configuration rather than a
-    # free-form argument list.
+    # Each operation is a named id with a bounded configuration rather than a free-form
+    # argument list, so neither can carry a command string.
     assert [item['id'] for item in capabilities['discovery']] == ['nmap-service-discovery']
     assert 'topPorts' in capabilities['discovery'][0]['configurable']
+    assert [item['id'] for item in capabilities['execution']] == ['metasploit-module']
+    assert 'configurable' not in capabilities['execution'][0]
 
 
 def test_discovery_endpoint_refuses_a_command_string(client):
@@ -176,6 +178,23 @@ def test_the_page_ships_a_strict_content_security_policy(client):
     assert "object-src 'none'" in csp
     assert 'unsafe-eval' not in csp
     assert not re.search(r"script-src[^;]*unsafe-inline", csp)
+
+
+def test_the_policy_hash_matches_the_inline_theme_script(client):
+    """A CSP hash must be base64 of the digest; a hex digest silently matches nothing."""
+    import base64
+    import hashlib
+
+    page = client.get('/engage')
+    csp = page.headers.get('Content-Security-Policy', '')
+    declared = re.search(r"script-src[^;]*'sha256-([^']+)'", csp)
+    assert declared, csp
+    html = page.get_data(as_text=True)
+    start = html.find('<script>') + len('<script>')
+    end = html.find('</script>', start)
+    assert start > 0 and end > start
+    expected = base64.b64encode(hashlib.sha256(html[start:end].encode('utf-8')).digest()).decode()
+    assert declared.group(1) == expected
 
 
 def test_evidence_bytes_are_only_ever_delivered_as_json(client):
@@ -525,3 +544,44 @@ def test_the_page_is_served_for_a_deep_link(client):
     assert page.status_code == 200
     assert b'<div id="root">' in page.data
     assert client.get('/engage/eng_example/report/rep_1').status_code == 200
+
+
+# ---------------------------------------------------------------- module execution
+
+
+def test_capabilities_advertise_the_one_execution_operation(client):
+    _as(client, 'usr_operator')
+    capabilities = client.get('/api/capabilities').get_json()
+    assert [item['id'] for item in capabilities['execution']] == ['metasploit-module']
+    assert capabilities['execution'][0]['requires'] == ['module.run']
+    assert capabilities['executionUnavailableReason'] == ''
+
+
+def test_a_module_run_refuses_a_raw_option_and_an_unknown_path(client):
+    """The route takes a node and a module path, so nothing else can reach Metasploit."""
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id),
+                json={'identifiers': ['192.0.2.10']})
+    node_id = next(item['id'] for item in _nodes(client, engagement_id)
+                   if item['entityKind'] == 'asset')
+    path = '/api/engagements/{}/module-runs'.format(engagement_id)
+    for body in ({'nodeId': node_id, 'modulePath': 'unix/ftp/proftpd_modcopy_exec', 'RPORT': 22},
+                 {'nodeId': node_id, 'modulePath': 'exploit/not_real'},
+                 {'nodeId': node_id}):
+        response = client.post(path, json=body)
+        assert response.status_code == 422, body
+
+
+def test_a_role_without_module_run_is_refused_over_http(client):
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id),
+                json={'identifiers': ['192.0.2.10']})
+    node_id = _nodes(client, engagement_id)[0]['id']
+    _as(client, 'usr_reader')
+    response = client.post('/api/engagements/{}/module-runs'.format(engagement_id), json={
+        'nodeId': node_id, 'modulePath': 'unix/ftp/proftpd_modcopy_exec'})
+    assert response.status_code == 403
+    # The refusal names the permission rather than the route being absent.
+    assert 'module.run' in response.get_data(as_text=True)

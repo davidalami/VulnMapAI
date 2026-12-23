@@ -19,6 +19,7 @@ from flask import Blueprint, Response, jsonify, request, send_from_directory
 
 from engage import discovery as discovery_service
 from engage import evidence as evidence_service
+from engage import execution as execution_service
 from engage import findings as findings_service
 from engage import graph as graph_service
 from engage import ingest as ingest_service
@@ -56,7 +57,13 @@ class EngageState:
         self._seed_lock = threading.Lock()
 
     def _theme_hash(self):
-        """Returns the sha256 of the page's inline theme script, or None."""
+        """Returns the base64 sha256 of the page's inline theme script, or None.
+
+        A CSP hash source must be base64, not hex. A hex digest is syntactically valid and
+        silently matches nothing, so the theme script was blocked and the saved theme never
+        applied while the policy looked correct.
+        """
+        import base64
         import hashlib
         page = self.ui_root / 'web' / 'index.html'
         try:
@@ -70,7 +77,8 @@ class EngageState:
         end = text.find('</script>', start)
         if end == -1:
             return None
-        return hashlib.sha256(text[start:end].encode('utf-8')).digest().hex()
+        digest = hashlib.sha256(text[start:end].encode('utf-8')).digest()
+        return base64.b64encode(digest).decode('ascii')
 
 
 def _json_body():
@@ -204,13 +212,15 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     @guard
     def capabilities():
         payload = {
-            # Discovery is the one operation that touches the network. It runs the same two-pass
-            # scanner the command line uses, with a closed set of settings.
+            # Discovery is the one operation that touches the network passively, and a module run
+            # is the one that acts on it. Both take a closed set of settings, and both re-check
+            # the target against the engagement's scope at the point of effect.
             'maxArtifactBytes': evidence_service.MAX_ARTIFACT_BYTES,
             'mock': False,
             'scanRuns': True,
         }
         payload.update(discovery_service.discovery_capabilities())
+        payload.update(execution_service.execution_capabilities())
         return ok(payload)
 
     @blueprint.route('/api/importers', methods=['GET'])
@@ -439,6 +449,26 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def read_discovery(engagement_id, job_id):
         return ok(discovery_service.read_discovery(state.ctx, _current_user(state), engagement_id,
                                                    job_id))
+
+    # ---------------------------------------------------------------- module runs
+
+    @blueprint.route('/api/engagements/<engagement_id>/module-runs', methods=['GET'])
+    @guard
+    def list_module_runs(engagement_id):
+        return ok(execution_service.list_module_runs(state.ctx, _current_user(state),
+                                                     engagement_id))
+
+    @blueprint.route('/api/engagements/<engagement_id>/module-runs', methods=['POST'])
+    @guard
+    def start_module_run(engagement_id):
+        return ok(execution_service.start_module_run(state.ctx, _current_user(state),
+                                                     engagement_id, _json_body()), 201)
+
+    @blueprint.route('/api/engagements/<engagement_id>/module-runs/<job_id>', methods=['GET'])
+    @guard
+    def read_module_run(engagement_id, job_id):
+        return ok(execution_service.read_module_run(state.ctx, _current_user(state),
+                                                    engagement_id, job_id))
 
     # ---------------------------------------------------------------- view state
 

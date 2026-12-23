@@ -48,7 +48,7 @@ RELATIONSHIP_SCHEMA = {
 ROLES = ('operator', 'reviewer', 'remediation-owner', 'reader', 'administrator')
 
 PERMISSIONS = (
-    'engagement.create', 'graph.read', 'asset.add', 'import.run', 'note.write',
+    'engagement.create', 'graph.read', 'asset.add', 'import.run', 'module.run', 'note.write',
     'evidence.add', 'evidence.review', 'evidence.redact', 'evidence.read-original',
     'finding.write', 'finding.review', 'finding.confirm-by-decision',
     'remediation.write', 'report.draft', 'report.publish', 'export.data',
@@ -56,9 +56,9 @@ PERMISSIONS = (
 
 ROLE_PERMISSIONS = {
     'operator': frozenset((
-        'engagement.create', 'graph.read', 'asset.add', 'import.run', 'note.write', 'evidence.add',
-        'evidence.redact', 'evidence.read-original', 'finding.write', 'finding.review',
-        'remediation.write', 'report.draft', 'export.data',
+        'engagement.create', 'graph.read', 'asset.add', 'import.run', 'module.run', 'note.write',
+        'evidence.add', 'evidence.redact', 'evidence.read-original', 'finding.write',
+        'finding.review', 'remediation.write', 'report.draft', 'export.data',
     )),
     'reviewer': frozenset((
         'graph.read', 'note.write', 'evidence.review', 'evidence.redact', 'evidence.read-original',

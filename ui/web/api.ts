@@ -98,6 +98,14 @@ export interface Capabilities {
     requires?: string[];
   }>;
   discoveryUnavailableReason: string;
+  /** The one operation that acts on a target: a module the operator names. */
+  execution: Array<{
+    id: string;
+    name: string;
+    description?: string;
+    requires?: string[];
+  }>;
+  executionUnavailableReason: string;
   maxArtifactBytes: number;
   mock: boolean;
   /** The service can import a completed scan run by id. */
@@ -115,6 +123,29 @@ export interface DiscoveryJob {
   stage: string;
   runId: string | null;
   importId: string | null;
+  error: { code: string; message: string } | null;
+}
+/** One module run started from the workspace, with the operator's authorization. */
+export interface ModuleRunJob {
+  id: string;
+  engagementId: string;
+  nodeId: string;
+  modulePath: string;
+  identifier: string;
+  port: number;
+  transport: "tcp" | "udp";
+  status: "running" | "complete" | "failed";
+  stage: string;
+  /** `session-opened` is the only proof of concept; `no-session` is an attempt. */
+  outcome: "session-opened" | "no-session" | null;
+  detail: string;
+  /** The MSF commands executed, in order. */
+  commands: string[];
+  /** Metasploit's console output for those commands. */
+  log: string;
+  findingId: string | null;
+  evidenceId: string | null;
+  startedByName: string;
   error: { code: string; message: string } | null;
 }
 /** One run directory written by the scanner. */
@@ -194,6 +225,12 @@ export const api = {
   discovery: (id: string, jobId: string) => get<DiscoveryJob>(`${e(id)}/discoveries/${jobId}`),
   startDiscovery: (id: string, body: { operationId: string; nodeId: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
     post<DiscoveryJob>(`${e(id)}/discoveries`, body),
+
+  moduleRuns: (id: string) => get<ModuleRunJob[]>(`${e(id)}/module-runs`),
+  moduleRun: (id: string, jobId: string) => get<ModuleRunJob>(`${e(id)}/module-runs/${jobId}`),
+  /** The operator's authorization: naming one module to run against this node. */
+  startModuleRun: (id: string, body: { nodeId: string; modulePath: string }) =>
+    post<ModuleRunJob>(`${e(id)}/module-runs`, body),
   commitImport: (id: string, importId: string, resolutions: Record<string, "keep" | "incoming">) => post<ImportJob>(`${e(id)}/imports/${importId}/commit`, { resolutions }),
   cancelImport: (id: string, importId: string) => post<ImportJob>(`${e(id)}/imports/${importId}/cancel`),
 

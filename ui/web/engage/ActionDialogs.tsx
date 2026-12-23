@@ -6,7 +6,7 @@ import {
   DISPOSITIONS, evidenceRelationshipsFor, RELEVANCE_STATES, REMEDIATION_STATES, SEVERITIES, VALIDATION_STATES, VERIFICATION_STATES,
   type Evidence, type Finding, type GraphNode, type Observation, type Remediation, type Severity,
 } from "../../shared/contracts.ts";
-import { api, ApiFailure, type AdvisoryResponse, type DiscoveryJob, type ModuleCandidate, type ModuleResponse } from "../api.ts";
+import { api, ApiFailure, type AdvisoryResponse, type DiscoveryJob, type ModuleCandidate, type ModuleResponse, type ModuleRunJob } from "../api.ts";
 import { useApp } from "../app-store.ts";
 import { formatBytes, formatDate, fromDateInput, titleCase, toDateInput } from "../format.ts";
 import { Icon } from "../icons.tsx";
@@ -491,22 +491,42 @@ function ReviewEvidence({ nodeId }: { nodeId: string }) {
 // ---------------------------------------------------------------- Metasploit modules
 
 /**
- * Lists the Metasploit modules that mention this technology.
+ * Lists the Metasploit modules that mention this technology, and runs one on request.
  *
- * This is the start of follow-up testing: the modules are references ranked by a local
- * heuristic, and recording one creates a potential finding. Nothing is executed.
+ * Recording a module creates a potential finding from a reference. Running one is a different
+ * act: the operator names a single module, and the server re-checks the target against the
+ * engagement's scope before anything reaches Metasploit. A session that opens is a proof of
+ * concept; a module that opens none is recorded as an attempt, not a weakness.
  */
 function Modules({ nodeId }: { nodeId: string }) {
   const graph = useEngage((s) => s.graph);
   const engagementId = useEngage((s) => s.engagementId)!;
+  const capabilities = useApp((s) => s.capabilities);
   const canRecord = useApp((s) => s.permissions.includes("finding.write"));
+  const canRun = useApp((s) => s.permissions.includes("module.run"));
   const node = nodeById(graph, nodeId);
   const [data, setData] = useState<ModuleResponse | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [run, setRun] = useState<ModuleRunJob | null>(null);
+  const [confirming, setConfirming] = useState<ModuleCandidate | null>(null);
   const submit = useSubmit();
   const load = () => { setError(null); api.modules(engagementId, nodeId).then(setData, setError); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(load, [engagementId, nodeId, graph?.revision]);
+  const runnable = (capabilities?.execution.length ?? 0) > 0;
+
+  // Poll while the module is running: Metasploit finishes on the server, not in this dialog.
+  useEffect(() => {
+    if (!run || run.status !== "running") return;
+    const t = setInterval(() => {
+      api.moduleRun(engagementId, run.id).then((next) => {
+        setRun(next);
+        if (next.status === "complete") void afterWrite();
+      }, () => { /* the next poll retries */ });
+    }, 1500);
+    return () => clearInterval(t);
+  }, [run, engagementId]);
+
   if (!node) return null;
   const record = (c: ModuleCandidate) => submit.run(async () => {
     const res = await api.recordFinding(engagementId, {
@@ -523,6 +543,15 @@ function Modules({ nodeId }: { nodeId: string }) {
     load();
     toast.ok(res.created ? "Recorded as a potential finding" : "This module is already recorded");
   });
+  const start = (c: ModuleCandidate) => {
+    setConfirming(null);
+    void submit.run(async () => {
+      const started = await api.startModuleRun(engagementId, { nodeId, modulePath: c.path });
+      setRun(started);
+      toast.ok(`Running ${c.path}`);
+    });
+  };
+  const running = run?.status === "running";
   return (
     <Dialog title="Metasploit modules" subtitle={`For ${node.label}`} width={720} onClose={close} footer={<Button onClick={close}>Close</Button>}>
       <div className="kit-stack">
@@ -532,6 +561,28 @@ function Modules({ nodeId }: { nodeId: string }) {
         {data ? (
           <>
             <div className="kit-banner"><Icon name="info" /><span><strong>{data.source}.</strong> {data.note}</span></div>
+            {run ? (
+              <div className="kit-stack-sm" role="status" aria-live="polite">
+                <div className="kit-row">
+                  <span className="kit-grow kit-break">{run.stage} <span className="kit-mono kit-small">{run.modulePath}</span></span>
+                  <Chip tone={run.status === "complete" ? (run.outcome === "session-opened" ? "error" : "resolved") : run.status === "failed" ? "error" : "warn"}>{titleCase(run.status)}</Chip>
+                </div>
+                {running ? <p className="kit-small kit-muted">Against {run.identifier}:{run.port}/{run.transport}. A launch can take a few minutes.</p> : null}
+                {run.status === "failed" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{run.error?.message ?? "The module run failed."}</span></div> : null}
+                {run.status === "complete" && run.outcome === "session-opened"
+                  ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>A session opened. It is recorded as a critical finding and the run as evidence.</span></div> : null}
+                {run.status === "complete" && run.outcome === "no-session"
+                  ? <div className="kit-banner kit-banner--warn"><Icon name="info" /><span>{run.detail || "The module ran and opened no session."} That is recorded as an attempt, not a weakness.</span></div> : null}
+                {run.commands.length > 0 ? (
+                  <details className="eg-transcript">
+                    <summary>Executed commands and Metasploit output</summary>
+                    <p className="kit-small kit-muted">Recorded verbatim as evidence on {node.label}.</p>
+                    <pre className="eg-transcript__body kit-mono">{run.commands.join("\n")}</pre>
+                    {run.log ? <pre className="eg-transcript__body kit-mono">{run.log}</pre> : <p className="kit-small kit-muted">Metasploit output was not captured for this run.</p>}
+                  </details>
+                ) : null}
+              </div>
+            ) : null}
             {data.candidates.length === 0 ? <p className="kit-secondary">{data.product ? `No module in the local index mentions “${data.product}”.` : "No product has been observed for this entity."}</p> : (
               <ul className="eg-activity">
                 {data.candidates.map((c) => (
@@ -541,17 +592,32 @@ function Modules({ nodeId }: { nodeId: string }) {
                       {c.versionConfirmed ? <Chip tone="warn" icon="check">Version confirmed</Chip> : <Chip>Name match</Chip>}
                     </div>
                     <p className="kit-small kit-muted kit-break"><span className="kit-mono">{c.path}</span> · {c.type} · relevance {c.relevance.toFixed(2)}</p>
-                    <div className="kit-row-wrap">
-                      {c.alreadyRecordedFindingId
-                        ? <Chip tone="accent" icon="check">Recorded as a finding</Chip>
-                        : <Button small icon="alert" busy={submit.busy} disabledReason={canRecord ? null : "Your role is not permitted to record findings."}
-                            onClick={() => record(c)}>Record as potential finding</Button>}
-                    </div>
+                    {confirming?.path === c.path ? (
+                      <div className="kit-banner kit-banner--warn">
+                        <Icon name="alert" />
+                        <span className="kit-grow">Run <span className="kit-mono">{c.path}</span> against {node.label}? This launches Metasploit and may change the target. Authorization is yours, not the ranking&apos;s.</span>
+                        <Button small variant="danger" busy={submit.busy} onClick={() => start(c)}>Authorize and run</Button>
+                        <Button small onClick={() => setConfirming(null)} disabled={submit.busy}>Cancel</Button>
+                      </div>
+                    ) : (
+                      <div className="kit-row-wrap">
+                        {c.alreadyRecordedFindingId
+                          ? <Chip tone="accent" icon="check">Recorded as a finding</Chip>
+                          : <Button small icon="alert" busy={submit.busy} disabledReason={canRecord ? null : "Your role is not permitted to record findings."}
+                              onClick={() => record(c)}>Record as potential finding</Button>}
+                        {runnable ? (
+                          <Button small icon="crosshair" disabledReason={
+                            running ? "A module is already running for this technology."
+                              : !canRun ? "Your role is not permitted to run modules."
+                                : null} onClick={() => setConfirming(c)}>Run this module</Button>
+                        ) : null}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
             )}
-            <p className="kit-small kit-muted">“Version confirmed” means the discovered version text appears in the module. It is a reference, not proof the target is exploitable. Nothing here runs a module.</p>
+            <p className="kit-small kit-muted">“Version confirmed” means the discovered version text appears in the module. Recording one is a reference, not proof the target is exploitable. Running one is your authorization: the server re-checks the target against this engagement&apos;s scope before it launches, and only a session counts as proof.</p>
           </>
         ) : null}
       </div>
