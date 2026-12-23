@@ -62,12 +62,17 @@ def _short(value, limit):
     if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, (list, tuple)):
-        return ', '.join(_short(item, limit) for item in value if item is not None) or 'none'
-    if isinstance(value, dict):
+        text = ', '.join(_short(item, limit) for item in value if item is not None) or 'none'
+    elif isinstance(value, dict):
         pairs = ['{}={}'.format(key, _short(item, limit)) for key, item in value.items()
                  if item is not None and item != '']
-        return ', '.join(pairs) or 'none'
-    text = ' '.join(str(value).split())
+        text = ', '.join(pairs) or 'none'
+    else:
+        text = ' '.join(str(value).split())
+    # The cap applies to the whole rendered value, not each child: a dictionary of long strings
+    # would otherwise spend the entire context budget on one field and push out every later
+    # section while still being reported as grounding.
+    text = ' '.join(text.split())
     return text[:limit] + ('…' if len(text) > limit else '')
 
 
@@ -123,9 +128,36 @@ def _evidence_excerpt(doc, user, evidence):
     return text[:limit] + ('\n… [truncated]' if len(text) > limit else '')
 
 
+def _owning_asset(doc, entity):
+    """
+    Resolves the asset a record ultimately belongs to.
+
+    Every domain record carries `assetId`, and `_record_lines` drops it as an internal foreign key.
+    A finding on a service then names no host at all: the service label is only port and transport,
+    and the neighbour list stops at the service. On a CIDR scope the discussion would not know
+    which host it is about, so the identifier is resolved here instead.
+
+    Args:
+        doc (dict): Engagement document.
+        entity (dict): Any domain record.
+
+    Returns:
+        dict: The asset entity, or None when it cannot be resolved.
+    """
+    asset_id = entity.get('assetId')
+    if not asset_id:
+        return None
+    asset = doc['entities'].get(asset_id)
+    return asset if asset is not None and asset['kind'] == 'asset' else None
+
+
 def build_node_context(doc, user, node_id):
     """
     Builds the plain-text context the model discusses, and the list of what it contains.
+
+    Each section is a `(heading, body)` pair. The cap is applied by dropping whole sections from
+    the end, never by cutting the text, so the labels that are returned always name sections the
+    model actually received — a section that was dropped is not reported as grounding.
 
     Args:
         doc (dict): Engagement document.
@@ -133,7 +165,7 @@ def build_node_context(doc, user, node_id):
         node_id (str): The node the operator has open.
 
     Returns:
-        tuple: `(context_text, labels)`, where labels name the sections that were included.
+        tuple: `(context_text, labels)`, where labels are the headings that were included.
 
     Raises:
         ApiError: 404 for an unknown node.
@@ -143,19 +175,20 @@ def build_node_context(doc, user, node_id):
         raise not_found()
     entity = doc['entities'][node['entityId']]
     meta = doc['meta']
-    labels = ['Engagement scope', 'Current node']
-    sections = [
-        '## Engagement',
+
+    own = [
         'Name: {}'.format(meta['name']),
         'Purpose: {}'.format(' '.join(meta['purpose'].split())[:800]),
         'Permitted assets: {}'.format(', '.join(meta['scope'])),
         'Window: {} to {}'.format(meta['windowStart'], meta['windowEnd']),
-        '',
-        '## Current node',
-        'Kind: {}'.format(entity['kind']),
-        'Label: {}'.format(node['label']),
     ]
-    sections.extend(_record_lines(entity))
+    current = ['Kind: {}'.format(entity['kind']), 'Label: {}'.format(node['label'])]
+    asset = _owning_asset(doc, entity)
+    if asset is not None and entity['kind'] != 'asset':
+        # The one internal foreign key that is not bookkeeping: it says which host this is about.
+        current.append('Host (owning asset): {}'.format(asset['identifier']))
+    current.extend(_record_lines(entity))
+    sections = [('Engagement', own), ('Current node', current)]
 
     # Neighbours: the record this node hangs off, and what hangs off it.
     neighbours = []
@@ -172,8 +205,7 @@ def build_node_context(doc, user, node_id):
         neighbours.append((edge['relationship'], direction, other,
                            doc['entities'][other['entityId']]))
     if neighbours:
-        labels.append('Linked entities')
-        sections.extend(['', '## Linked entities ({})'.format(len(neighbours))])
+        lines = []
         for relationship, direction, other, other_entity in neighbours[:EngageChatConstants.MAX_NEIGHBOURS]:
             arrow = '->' if direction == 'out' else '<-'
             summary = other_entity.get('title') or other_entity.get('recommendation') or ''
@@ -181,16 +213,19 @@ def build_node_context(doc, user, node_id):
                 summary = '{} (severity {}, validation {})'.format(
                     other_entity['title'], other_entity['severity'], other_entity['validation'])
             elif other_entity['kind'] == 'service':
-                summary = '{} {}/{} {}'.format(
+                other_asset = _owning_asset(doc, other_entity)
+                summary = '{} {}/{} {} on {}'.format(
                     other_entity.get('product') or other_entity.get('name') or 'service',
                     other_entity['port'], other_entity['transport'].upper(),
-                    other_entity.get('version') or '')
-            sections.append('- {} [{}] {} — {}'.format(
+                    other_entity.get('version') or '',
+                    other_asset['identifier'] if other_asset else 'an unrecorded host')
+            lines.append('- {} [{}] {} — {}'.format(
                 arrow, relationship, '{} {}'.format(other['entityKind'], other['label']),
                 _short(summary, 240)))
         if len(neighbours) > EngageChatConstants.MAX_NEIGHBOURS:
-            sections.append('(and {} more not shown)'.format(
+            lines.append('(and {} more not shown)'.format(
                 len(neighbours) - EngageChatConstants.MAX_NEIGHBOURS))
+        sections.append(('Linked entities ({})'.format(len(neighbours)), lines))
 
     # Evidence the role may read, which is what a finding is actually argued from. The node itself
     # is included when it is an artifact, so opening one discusses the artifact.
@@ -201,56 +236,78 @@ def build_node_context(doc, user, node_id):
         if other_entity['kind'] == 'evidence':
             evidence_items.append((relationship, other_entity))
     if evidence_items:
-        labels.append('Evidence excerpts')
-        sections.extend(['', '## Evidence'])
+        lines = []
         for relationship, evidence in evidence_items[:EngageChatConstants.MAX_EVIDENCE_ITEMS]:
-            sections.append('### {} ({}, source: {})'.format(
+            lines.append('### {} ({}, source: {})'.format(
                 evidence['title'], relationship, _short(evidence.get('source') or 'unknown', 120)))
             if evidence.get('limitations'):
-                sections.append('Limitations: {}'.format(_short(evidence['limitations'], 400)))
+                lines.append('Limitations: {}'.format(_short(evidence['limitations'], 400)))
             excerpt = _evidence_excerpt(doc, user, evidence)
-            sections.append(excerpt if excerpt else
-                            '[not readable by this role, or no text representation]')
+            lines.append(excerpt if excerpt else
+                         '[not readable by this role, or no text representation]')
+        sections.append(('Evidence', lines))
 
     # Operator notes carry the reasoning that is not in the records.
     notes = [note for note in doc['notes'].values() if note['nodeId'] == node_id]
     notes.sort(key=lambda item: item.get('createdAt') or '', reverse=True)
     if notes:
-        labels.append('Operator notes')
-        sections.extend(['', '## Operator notes ({})'.format(len(notes))])
-        for note in notes[:8]:
-            sections.append('- {} ({}): {}'.format(
-                note['authorName'], note['createdAt'], _short(note['text'], 500)))
+        sections.append(('Operator notes ({})'.format(len(notes)), [
+            '- {} ({}): {}'.format(note['authorName'], note['createdAt'],
+                                   _short(note['text'], 500))
+            for note in notes[:8]
+        ]))
 
     # What already happened here, so the model does not propose a step that was taken.
     history = [item for item in doc['history']
                if item.get('nodeId') == node_id or item.get('entityId') == entity['id']]
     history.sort(key=lambda item: item.get('at') or '', reverse=True)
     if history:
-        labels.append('Recent activity')
-        sections.extend(['', '## Recent activity on this node'])
-        for item in history[:6]:
-            sections.append('- {} {}: {}'.format(
-                item['at'], item['actorName'], _short(item['summary'], 200)))
+        sections.append(('Recent activity on this node', [
+            '- {} {}: {}'.format(item['at'], item['actorName'], _short(item['summary'], 200))
+            for item in history[:6]
+        ]))
 
     # The rest of the engagement, so the discussion can use what earlier steps found.
     findings = [item for item in doc['entities'].values() if item['kind'] == 'finding']
     if findings:
-        labels.append('Engagement findings')
         findings.sort(key=lambda item: (item['severity'], item['title']))
-        sections.extend(['', '## Findings recorded in this engagement ({})'.format(len(findings))])
+        lines = []
         for finding in findings[:20]:
-            sections.append('- {} — severity {}, validation {}, remediation {}'.format(
-                _short(finding['title'], 160), finding['severity'], finding['validation'],
-                finding['remediationStatus']))
+            finding_asset = _owning_asset(doc, finding)
+            lines.append('- {} on {} — severity {}, validation {}, remediation {}'.format(
+                _short(finding['title'], 160),
+                finding_asset['identifier'] if finding_asset else 'an unrecorded host',
+                finding['severity'], finding['validation'], finding['remediationStatus']))
         if len(findings) > 20:
             # Say what was left out, so the model reports a gap instead of guessing at one.
-            sections.append('(and {} more findings not shown; ask about one by name to focus on it)'
-                            .format(len(findings) - 20))
+            lines.append('(and {} more findings not shown; ask about one by name to focus on it)'
+                         .format(len(findings) - 20))
+        sections.append(('Findings recorded in this engagement ({})'.format(len(findings)), lines))
 
-    text = '\n'.join(sections)
+    # Drop whole sections from the end rather than cutting the text, so a label never claims
+    # grounding the model did not receive.
     cap = EngageChatConstants.MAX_CONTEXT_CHARS
-    return text[:cap], labels
+    kept = []
+    for heading, body in sections:
+        candidate = kept + [(heading, body)]
+        if len(_render(candidate)) > cap:
+            break
+        kept = candidate
+    return _render(kept), [heading for heading, _ in kept]
+
+
+def _render(sections):
+    """
+    Renders `(heading, body)` pairs as Markdown-ish text.
+
+    Args:
+        sections (list): Heading and body lines.
+
+    Returns:
+        str: The context text.
+    """
+    blocks = ['## {}\n{}'.format(heading, '\n'.join(body)) for heading, body in sections]
+    return '\n\n'.join(blocks)
 
 
 def _turns(body):

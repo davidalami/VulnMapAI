@@ -140,13 +140,14 @@ def test_the_prompt_carries_the_node_its_neighbours_and_the_engagement(store):
     assert 'nginx' in system and '1.24.0' in system
     assert '192.0.2.0/24' in system, 'the permitted assets are part of the context'
     assert 'CVE-2099-10001' in system
-    assert 'Linked entities' in system
+    assert '## Linked entities' in system
     # The second finding is included so a follow-up can compare across the engagement.
     assert 'SSH service exposes password authentication' in system
     # The question is the last user message, separate from the record.
     assert client.messages[-1]['role'] == 'user'
     assert 'What does this establish?' in client.messages[-1]['content']
-    assert 'Current node' in reply['context'] and 'Evidence excerpts' in reply['context']
+    assert 'Current node' in reply['context']
+    assert any(label.startswith('Evidence') for label in reply['context'])
 
 
 def test_evidence_text_is_included_when_the_role_may_read_it(store):
@@ -208,13 +209,28 @@ def test_a_redacted_derivative_is_what_reaches_the_prompt(store):
     assert 'nginx/1.24.0' not in system, 'the masked text must not reappear'
 
 
-def test_the_context_is_capped(store, monkeypatch):
+def test_the_context_is_capped_by_dropping_sections(store, monkeypatch):
+    """The cap must drop whole sections, so a returned label always names what was sent."""
     ctx, engagement_id = store
-    monkeypatch.setattr(EngageChatConstants, 'MAX_CONTEXT_CHARS', 120)
-    node_id = _node(ctx, engagement_id, 'service')
+    node_id = _node(ctx, engagement_id, 'finding', 'Web server version')
     doc = ctx.db['engagements'][engagement_id]
-    context, _ = chat_service.build_node_context(doc, _user(ctx, 'usr_operator'), node_id)
-    assert len(context) == 120
+    full, full_labels = chat_service.build_node_context(
+        doc, _user(ctx, 'usr_operator'), node_id)
+    assert len(full_labels) > 2, 'the fixture needs several sections for this to mean anything'
+
+    # Split the rendered context back into its blocks to size a cap that fits exactly two.
+    blocks = full.split('\n\n## ')
+    assert len(blocks) == len(full_labels)
+    two_sections = len('\n\n## '.join(blocks[:2]))
+    monkeypatch.setattr(EngageChatConstants, 'MAX_CONTEXT_CHARS', two_sections + 10)
+
+    capped, labels = chat_service.build_node_context(doc, _user(ctx, 'usr_operator'), node_id)
+
+    assert len(capped) <= two_sections + 10
+    assert labels == full_labels[:len(labels)], 'sections are kept in order and dropped from the end'
+    assert len(labels) < len(full_labels), 'the cap dropped at least one section'
+    for heading in labels:
+        assert '## ' + heading in capped, '{} was claimed but not sent'.format(heading)
 
 
 def test_an_observation_contributes_its_raw_values(store):
@@ -428,3 +444,44 @@ def test_the_capabilities_say_chat_is_unavailable_without_a_model(monkeypatch):
     assert capabilities['chat']['available'] is False
     assert capabilities['chat']['model'] == ''
     assert 'not configured' in capabilities['chatUnavailableReason']
+
+
+# ---------------------------------------------------------------- review findings
+
+
+def test_the_prompt_names_the_host_a_service_scoped_finding_is_about(store):
+    """A finding on a service names no host on its own, so the owning asset must be resolved."""
+    ctx, engagement_id = store
+    doc = ctx.db['engagements'][engagement_id]
+    node_id = _node(ctx, engagement_id, 'finding', 'Web server version')
+    context, _ = chat_service.build_node_context(doc, _user(ctx, 'usr_operator'), node_id)
+    assert 'Host (owning asset): 192.0.2.10' in context, \
+        'the finding would otherwise not say which host it affects'
+    # A second target in scope must not make the discussion guess.
+    add_assets(ctx, _user(ctx, 'usr_operator'), engagement_id, {'identifiers': ['192.0.2.20']})
+    context, _ = chat_service.build_node_context(
+        ctx.db['engagements'][engagement_id], _user(ctx, 'usr_operator'), node_id)
+    assert 'Host (owning asset): 192.0.2.10' in context
+
+
+def test_an_asset_node_does_not_repeat_itself(store):
+    ctx, engagement_id = store
+    node_id = _node(ctx, engagement_id, 'asset')
+    context, _ = chat_service.build_node_context(
+        ctx.db['engagements'][engagement_id], _user(ctx, 'usr_operator'), node_id)
+    assert 'Host (owning asset)' not in context
+
+
+def test_a_structured_value_is_bounded_as_a_whole(store):
+    """One field must not consume the budget through its children and hide later sections."""
+    ctx, engagement_id = store
+    doc = ctx.db['engagements'][engagement_id]
+    node_id = _node(ctx, engagement_id, 'observation', 'HTTP headers')
+    observation = doc['entities'][doc['nodes'][node_id]['entityId']]
+    observation['value'] = {'key{:02d}'.format(i): 'y' * 600 for i in range(30)}
+    context, labels = chat_service.build_node_context(doc, _user(ctx, 'usr_operator'), node_id)
+    value_line = next(line for line in context.splitlines() if line.startswith('value:'))
+    assert len(value_line) <= 600 + len('value: ') + 1, 'the whole value, not each child, is capped'
+    # Every section the labels claim is actually present.
+    for label in labels:
+        assert '## ' + label in context, '{} was claimed but truncated away'.format(label)
