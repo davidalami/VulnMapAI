@@ -256,3 +256,11 @@
   border: 1px solid var(--kit-border); font-size: var(--kit-text-xs); line-height: 1.5;
   white-space: pre-wrap; word-break: break-word;
 }
+
+/* Chat: a question and the model's answer, grounded in the open node's record. */
+.eg-chat { list-style: none; margin: 0; padding: 0 var(--kit-space-4); display: flex; flex-direction: column; gap: var(--kit-space-3); }
+.eg-chat__turn { display: flex; flex-direction: column; gap: 6px; padding: var(--kit-space-2) var(--kit-space-3); border: 1px solid var(--kit-border); border-radius: var(--kit-radius-control); background: var(--kit-surface-raised); }
+.eg-chat__q { display: flex; align-items: flex-start; gap: var(--kit-space-2); font-weight: 500; }
+.eg-chat__q svg { margin-top: 2px; flex: none; color: var(--kit-text-secondary); }
+.eg-chat__a { padding-left: 22px; font-size: var(--kit-text-md); }
+.eg-chat__meta { display: flex; flex-wrap: wrap; gap: var(--kit-space-3); padding-left: 22px; font-size: var(--kit-text-xs); color: var(--kit-text-muted); }

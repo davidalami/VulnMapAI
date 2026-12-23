@@ -14,6 +14,7 @@ import {
   SeverityChip, Tabs, toast, useSubmit, ValidationChip, VerificationChip,
 } from "../ui.tsx";
 import { actionsFor, contextFor, GROUP_ORDER } from "./action-registry.ts";
+import { useChat, type ChatTurn } from "./chat-store.ts";
 import { afterWrite, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
 import { KIND_LABEL, kindCounts, KIND_PLURAL, presentNode } from "./entity-presenters.ts";
 import { useGraphView } from "./graph-view-store.ts";
@@ -21,6 +22,7 @@ import { useGraphView } from "./graph-view-store.ts";
 const TABS: Array<{ id: InspectorTab; label: string }> = [
   { id: "overview", label: "Overview" }, { id: "details", label: "Details" }, { id: "evidence", label: "Evidence" },
   { id: "actions", label: "Actions" }, { id: "history", label: "History" }, { id: "notes", label: "Notes" },
+  { id: "chat", label: "Chat" },
 ];
 
 /** Load node detail for the selected node; refetch when the committed revision changes. */
@@ -446,6 +448,95 @@ function NotesTab({ detail }: { detail: NodeDetail }) {
   );
 }
 
+// ---------------------------------------------------------------- chat
+
+/** What the Chat tab sends as prior conversation: the question and the answer, nothing else. */
+function priorTurns(turns: ChatTurn[]) {
+  return turns.map((t) => ({ question: t.question, answer: t.answer }));
+}
+
+function ChatTab({ detail }: { detail: NodeDetail }) {
+  const engagementId = useEngage((s) => s.engagementId)!;
+  const nodeId = detail.node.id;
+  const turns = useChat((s) => s.threads[nodeId]) ?? [];
+  const chat = useApp((s) => s.capabilities?.chat);
+  const unavailable = useApp((s) => s.capabilities?.chatUnavailableReason);
+  const canRead = useApp((s) => s.permissions.includes("graph.read"));
+  const [question, setQuestion] = useState("");
+  const submit = useSubmit();
+  const endRef = useRef<HTMLDivElement>(null);
+
+  // A new answer scrolls into view; a long thread would otherwise hide it below the fold.
+  useEffect(() => { endRef.current?.scrollIntoView({ block: "nearest" }); }, [turns.length, submit.busy]);
+
+  const send = () => {
+    const text = question.trim();
+    if (!text) return;
+    const prior = priorTurns(turns);
+    submit.run(async () => {
+      const reply = await api.chat(engagementId, nodeId, { question: text, turns: prior });
+      useChat.getState().append(nodeId, {
+        question: text, answer: reply.answer, context: reply.context ?? [],
+        model: reply.model, at: new Date().toISOString(),
+      });
+      setQuestion("");
+    });
+  };
+  const disabledReason = !canRead ? "Your role is not permitted to read this engagement."
+    : chat && !chat.available ? unavailable ?? "Chat is not configured." : null;
+
+  return (
+    <>
+      <Section title="Discuss this finding" aside={turns.length ? <Button small onClick={() => useChat.getState().clear(nodeId)}>Clear</Button> : null}>
+        <p className="kit-small kit-secondary">
+          Answers come from this engagement&apos;s committed record — the node, what it links to, the evidence
+          you may read, and what earlier steps found. The model cannot scan, run a module or change anything.
+        </p>
+        <Rows rows={[
+          ["Model", chat?.model ? mono(chat.model) : <span className="kit-muted">Not configured</span>],
+          ["Grounding", "This node, its linked records, readable evidence, notes and engagement findings"],
+        ]} />
+        {chat && !chat.available ? (
+          <div className="kit-banner kit-banner--warn" role="status"><Icon name="info" /><span className="kit-break">{unavailable}</span></div>
+        ) : null}
+      </Section>
+      {turns.length === 0 ? <p className="kit-muted" style={{ padding: "0 16px" }}>No questions yet. Ask what this record establishes, or what to check next.</p> : (
+        <ol className="eg-chat" aria-label="Discussion">
+          {turns.map((t, i) => (
+            <li key={`${t.at}-${i}`} className="eg-chat__turn">
+              <div className="eg-chat__q"><Icon name="user" size={14} /><span className="kit-break">{t.question}</span></div>
+              <div className="eg-chat__a kit-md kit-break"><Markdown remarkPlugins={[remarkGfm]}>{t.answer}</Markdown></div>
+              <div className="eg-chat__meta">
+                {t.model ? <span className="kit-mono">{t.model}</span> : null}
+                <span>{formatDateTime(t.at)}</span>
+                {t.context.length ? <span title={t.context.join(", ")}>grounded in {plural(t.context.length, "section")}</span> : null}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      <Section title="Ask a question">
+        <textarea
+          className="kit-textarea" aria-label="Question about this record" value={question}
+          placeholder="For example: what does this record establish, and what would confirm it?"
+          disabled={!!disabledReason} onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter sends; Shift+Enter keeps a newline, so a multi-line question is still possible.
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+          }}
+        />
+        {submit.error ? <ErrorBanner error={submit.error} onRetry={send} /> : null}
+        <div className="kit-row">
+          <Button small variant="primary" icon="info" busy={submit.busy} disabled={!question.trim()}
+            disabledReason={disabledReason} onClick={send}>Ask</Button>
+          <span className="kit-small kit-muted kit-grow">Enter sends · Shift+Enter adds a line</span>
+        </div>
+      </Section>
+      <div ref={endRef} />
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- shells
 
 function EngagementOverview() {
@@ -536,6 +627,7 @@ export function NodeInspector() {
               : tab === "details" ? <DetailsTab detail={detail} />
               : tab === "evidence" ? <EvidenceTab detail={detail} />
               : tab === "history" ? <HistoryTab detail={detail} />
+              : tab === "chat" ? <ChatTab detail={detail} />
               : <NotesTab detail={detail} />}
           </div>
         </>

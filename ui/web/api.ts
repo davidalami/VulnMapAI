@@ -106,6 +106,14 @@ export interface Capabilities {
     requires?: string[];
   }>;
   executionUnavailableReason: string;
+  /** The inspector's Chat tab, backed by the configured chat model. */
+  chat?: {
+    id: string;
+    available: boolean;
+    model: string;
+    requires?: string[];
+  };
+  chatUnavailableReason?: string;
   maxArtifactBytes: number;
   mock: boolean;
   /** The service can import a completed scan run by id. */
@@ -181,6 +189,15 @@ export interface ModuleResponse {
 }
 export interface GraphViewInput { positions: Record<string, { x: number; y: number }>; visibleNodeIds: string[] }
 
+/** One answered question about the open node. */
+export interface ChatReply {
+  answer: string;
+  /** The model that answered. */
+  model: string;
+  /** The record sections the server put in the prompt. */
+  context: string[];
+}
+
 export const api = {
   session: () => get<Session>("/api/session"),
   switchUser: (userId: string) => post<Session>("/api/session", { userId }),
@@ -201,6 +218,9 @@ export const api = {
   editNote: (id: string, noteId: string, text: string, expectedRevision: number) => patch<Note>(`${e(id)}/notes/${noteId}`, { text, expectedRevision }),
   advisories: (id: string, nodeId: string) => get<AdvisoryResponse>(`${e(id)}/nodes/${nodeId}/advisories`),
   modules: (id: string, nodeId: string) => get<ModuleResponse>(`${e(id)}/nodes/${nodeId}/modules`),
+  /** Ask the configured model about the open node, in the context of the prior turns. */
+  chat: (id: string, nodeId: string, body: { question: string; turns: Array<{ question: string; answer: string }> }) =>
+    post<ChatReply>(`${e(id)}/nodes/${nodeId}/chat`, body),
   addEdge: (id: string, body: { sourceNodeId: string; targetNodeId: string; relationship: string }) => post<{ edge: GraphEdge; created: boolean }>(`${e(id)}/edges`, body),
 
   recordFinding: (id: string, body: Record<string, unknown>) => post<{ finding: Finding; nodeId: string; created: boolean }>(`${e(id)}/findings`, body),
