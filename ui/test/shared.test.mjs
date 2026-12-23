@@ -191,3 +191,34 @@ test("route: a report section fragment is not a route", () => {
   assert.deepEqual(at("/engage", "#kr-sec-summary"), { mode: "engage", engagementId: "kr-sec-summary" },
     "a bare fragment is read as an engagement id, which is why the app must not write one");
 });
+
+// ---------------------------------------------------------------- chat threads
+// A chat answer may quote evidence the acting role could read. Switching identity must not hand
+// that answer to a role the server would refuse, so threads are keyed by identity as well.
+
+import { chatKey, useChat } from "../dist/shared/chat-store.mjs";
+
+test("chat: threads are isolated per identity and per node", () => {
+  const store = useChat.getState();
+  const operatorKey = chatKey("usr_operator", "nod_1");
+  const readerKey = chatKey("usr_remediation", "nod_1");
+  assert.notEqual(operatorKey, readerKey, "the same node under two identities is two threads");
+
+  store.append(operatorKey, { question: "q", answer: "a", context: [], model: "m", at: "t" });
+  assert.equal(useChat.getState().turns(operatorKey).length, 1);
+  assert.deepEqual(useChat.getState().turns(readerKey), [],
+    "another identity must not see the operator's answer");
+
+  useChat.getState().clear(operatorKey);
+  assert.deepEqual(useChat.getState().turns(operatorKey), []);
+});
+
+test("chat: a thread is bounded so the replayed conversation cannot grow without limit", () => {
+  const key = chatKey("usr_operator", "nod_bounded");
+  for (let i = 0; i < 20; i++) {
+    useChat.getState().append(key, { question: `q${i}`, answer: `a${i}`, context: [], model: "m", at: `t${i}` });
+  }
+  const turns = useChat.getState().turns(key);
+  assert.equal(turns.length, 12);
+  assert.equal(turns[turns.length - 1].question, "q19", "the newest turn is kept");
+});

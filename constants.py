@@ -58,6 +58,29 @@ class ReportQaConstants:
     REQUEST_TIMEOUT = 60  # seconds; a person waiting on a form gets a prompt failure, not a 3-minute stall
 
 
+class EngageChatConstants:
+    """Caps and copy for discussing a finding in the workspace chat tab.
+
+    The chat answers from the engagement's committed record, so the caps here bound what one
+    question may carry, not what the model is allowed to say about the target.
+    """
+
+    EMPTY_QUESTION = "Type a question about this finding first."
+    QUESTION_TOO_LONG = "That question is too long; please keep it under {limit} characters."
+    MAX_QUESTION_CHARS = 2000
+    MAX_QUESTION_TURNS = 12
+    NOT_CONFIGURED = ("Chat is unavailable because the LLM endpoint is not configured. Set LLM_URL "
+                      "and LLM_KEY, then restart the server.")
+    LLM_FAILED = "The language model could not answer that question; please try again."
+    EMPTY_REPLY = "The language model returned an empty reply; please try again."
+    # The node's own record plus its neighbours, the engagement's scope and any linked evidence.
+    MAX_CONTEXT_CHARS = 14000
+    MAX_EVIDENCE_CHARS = 2000
+    MAX_EVIDENCE_ITEMS = 6
+    MAX_NEIGHBOURS = 40
+    REQUEST_TIMEOUT = 60  # seconds; a person waiting on a panel gets a prompt failure
+
+
 class AttackModeConstants:
     # Scope
     SCOPE_REQUIRED = "A scan needs at least one in-scope CIDR or IP address (e.g. 10.10.10.0/24)."

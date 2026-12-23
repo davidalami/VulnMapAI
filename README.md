@@ -215,6 +215,12 @@ scanned scope can be added.
   Metasploit's own output; only a session that actually opens becomes a finding.
 - **Generate reports.** Reports are built from an immutable snapshot, so publishing a version never
   changes when the findings behind it do.
+- **Discuss a finding.** The inspector's **Chat** tab, after **Notes**, answers questions about the
+  selected node using the configured `LLM_URL` model. The prompt is built on the server from the
+  engagement's committed record: the node, what it links to, the evidence your role may read, its
+  notes, recent activity and the engagement's findings. The reply is text, so the model cannot scan,
+  run a module or change anything. It is unavailable, with a stated reason, when `LLM_URL` or
+  `LLM_KEY` is unset.
 
 Roles are enforced by the server: an operator can record, run and draft; a reviewer can publish; a
 reader sees published reports only. Engagements live in `report/engage-db.json`, which is not
@@ -227,6 +233,11 @@ a port count and two flags; a module run takes a node and one module path alread
 index. The server re-checks the target against the engagement's permitted assets at the point of
 effect and refuses a hostname, which could resolve somewhere the engagement did not permit. There
 is no command or shell route.
+
+The Chat tab is not a third: it is a read. Its request is one question plus the turns the client is
+showing, the context comes from the committed document, and the reply is only ever rendered text.
+A model-supplied module path or target in an answer is inert — nothing parses it back into an
+action.
 
 ### Docker
 

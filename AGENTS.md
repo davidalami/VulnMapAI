@@ -61,12 +61,17 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
   real scan is reconciled exactly like an imported artifact. Advisories become **potential**
   findings; never report one as confirmed without evidence or a reviewer decision.
 - Two workspace operations touch the network, and both are closed vocabularies rather than
-  command runners: `engage/discovery.py` (an nmap discovery run) and `engage/execution.py`
-  (one Metasploit module the operator names). Each re-checks the target against the
-  engagement's permitted assets at the point of effect and refuses a hostname. A module run
-  records evidence always, and records a finding only when a session actually opens.
+ command runners: `engage/discovery.py` (an nmap discovery run) and `engage/execution.py`
+ (one Metasploit module the operator names). Each re-checks the target against the
+ engagement's permitted assets at the point of effect and refuses a hostname. A module run
+ records evidence always, and records a finding only when a session actually opens.
+- The inspector's **Chat** tab (`engage/chat.py`, after **Notes**) answers questions about the
+ selected node with the configured `LLM_URL` model. The context is assembled on the server from
+ the committed document, and evidence text is included only when the acting role may read that
+ representation. The reply is rendered text only: nothing parses it back into an action, so chat
+ is a read, not a third network operation.
 - There is no command or shell route, and none may be added. A request to run an arbitrary
-  command or scan an arbitrary target is a product decision to raise, not a route to bolt on.
+ command or scan an arbitrary target is a product decision to raise, not a route to bolt on.
 - The client source is `ui/`. Rebuild it with `cd ui && npm run build` after any change there.
   `ui/dist/` is gitignored, so a fresh checkout needs that build before `/engage` will load.
 - `report/engage-db.json` is the workspace database and is not tracked.

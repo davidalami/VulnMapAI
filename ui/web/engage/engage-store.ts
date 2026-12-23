@@ -8,7 +8,7 @@ import { writeEngagePrefs } from "../app-store.ts";
 import { DEFAULT_FILTERS, type Filters } from "./graph-model.ts";
 import { useGraphView } from "./graph-view-store.ts";
 
-export type InspectorTab = "overview" | "details" | "evidence" | "actions" | "history" | "notes";
+export type InspectorTab = "overview" | "details" | "evidence" | "actions" | "history" | "notes" | "chat";
 export type ToolPanel = "search" | "filter" | "layout" | "legend" | null;
 
 export type DialogState =

@@ -677,3 +677,99 @@ def test_a_slow_save_cannot_replace_a_newer_one(tmp_path, monkeypatch):
     saved = _json.loads(data_file.read_text(encoding='utf-8'))
     assert 'eng_newer' in saved['engagements'], \
         'the later save must survive; an older writer must not overwrite it'
+
+
+# ---------------------------------------------------------------- chat
+
+
+def test_capabilities_advertise_chat_without_an_argument_list(client, monkeypatch):
+    """Chat is a named operation with a fixed request shape, like discovery and execution."""
+    monkeypatch.setenv('LLM_URL', 'http://llm.invalid/v1/chat/completions')
+    monkeypatch.setenv('LLM_KEY', 'test-key')
+    _as(client, 'usr_operator')
+    capabilities = client.get('/api/capabilities').get_json()
+    assert capabilities['chat']['id'] == 'engage-chat'
+    assert capabilities['chat']['available'] is True
+    assert capabilities['chat']['requires'] == ['graph.read']
+    assert 'configurable' not in capabilities['chat']
+    assert capabilities['chatUnavailableReason'] == ''
+
+
+def test_the_chat_route_answers_from_the_record_and_commits_nothing(client, monkeypatch):
+    """A question is answered from the committed node, and the graph revision does not move."""
+    monkeypatch.setenv('LLM_URL', 'http://llm.invalid/v1/chat/completions')
+    monkeypatch.setenv('LLM_KEY', 'test-key')
+    import advising.llm as llm
+
+    sent = {}
+
+    def fake_complete(self, messages):
+        sent['messages'] = messages
+        return 'The engagement covers 192.0.2.0/24 and this target is inside it.'
+
+    monkeypatch.setattr(llm.LLMClient, 'complete', fake_complete)
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id),
+                json={'identifiers': ['192.0.2.10']})
+    node_id = next(item['id'] for item in _nodes(client, engagement_id)
+                   if item['entityKind'] == 'asset')
+    before = client.get('/api/engagements/{}/graph'.format(engagement_id)).get_json()['revision']
+
+    response = client.post('/api/engagements/{}/nodes/{}/chat'.format(engagement_id, node_id),
+                           json={'question': 'Is this target in scope?'})
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    body = response.get_json()
+    assert body['answer'].startswith('The engagement covers')
+    assert '192.0.2.0/24' in sent['messages'][0]['content']
+    assert 'Is this target in scope?' in sent['messages'][-1]['content']
+    after = client.get('/api/engagements/{}/graph'.format(engagement_id)).get_json()['revision']
+    assert after == before, 'discussing a node is a read'
+
+
+def test_the_chat_route_refuses_a_command_and_a_foreign_node(client, monkeypatch):
+    monkeypatch.setenv('LLM_URL', 'http://llm.invalid/v1/chat/completions')
+    monkeypatch.setenv('LLM_KEY', 'test-key')
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id),
+                json={'identifiers': ['192.0.2.10']})
+    node_id = _nodes(client, engagement_id)[0]['id']
+    path = '/api/engagements/{}/nodes/{}/chat'.format(engagement_id, node_id)
+    assert client.post(path, json={'question': 'hi', 'command': 'id'}).status_code == 422
+    assert client.post(path, json={'question': 'hi', 'target': '192.0.2.10'}).status_code == 422
+    assert client.post(path, json={'question': ''}).status_code == 422
+    assert client.post('/api/engagements/{}/nodes/nod_missing/chat'.format(engagement_id),
+                       json={'question': 'hi'}).status_code == 404
+
+
+def test_a_reader_cannot_reach_the_chat_route(client, monkeypatch):
+    monkeypatch.setenv('LLM_URL', 'http://llm.invalid/v1/chat/completions')
+    monkeypatch.setenv('LLM_KEY', 'test-key')
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id),
+                json={'identifiers': ['192.0.2.10']})
+    node_id = _nodes(client, engagement_id)[0]['id']
+    _as(client, 'usr_reader')
+    response = client.post('/api/engagements/{}/nodes/{}/chat'.format(engagement_id, node_id),
+                           json={'question': 'hi'})
+    assert response.status_code == 403
+
+
+def test_an_unconfigured_chat_reports_that_it_is_off(client, monkeypatch):
+    monkeypatch.delenv('LLM_URL', raising=False)
+    monkeypatch.delenv('LLM_KEY', raising=False)
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id),
+                json={'identifiers': ['192.0.2.10']})
+    node_id = _nodes(client, engagement_id)[0]['id']
+    capabilities = client.get('/api/capabilities').get_json()
+    assert capabilities['chat']['available'] is False
+    assert 'not configured' in capabilities['chatUnavailableReason']
+    response = client.post('/api/engagements/{}/nodes/{}/chat'.format(engagement_id, node_id),
+                           json={'question': 'hi'})
+    assert response.status_code == 503
+    assert 'not configured' in response.get_json()['error']['message']
