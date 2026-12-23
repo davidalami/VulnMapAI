@@ -17,6 +17,7 @@ from pathlib import Path
 
 from flask import Blueprint, Response, jsonify, request, send_from_directory
 
+from engage import chat as chat_service
 from engage import discovery as discovery_service
 from engage import evidence as evidence_service
 from engage import execution as execution_service
@@ -221,6 +222,7 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
         }
         payload.update(discovery_service.discovery_capabilities())
         payload.update(execution_service.execution_capabilities())
+        payload.update(chat_service.chat_capabilities())
         return ok(payload)
 
     @blueprint.route('/api/importers', methods=['GET'])
@@ -430,6 +432,14 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def module_candidates(engagement_id, node_id):
         return ok(modules_service.list_candidates(state.ctx, _current_user(state), engagement_id,
                                                   node_id))
+
+    # ---------------------------------------------------------------- chat
+
+    @blueprint.route('/api/engagements/<engagement_id>/nodes/<node_id>/chat', methods=['POST'])
+    @guard
+    def node_chat(engagement_id, node_id):
+        return ok(chat_service.ask_about_node(state.ctx, _current_user(state), engagement_id,
+                                              node_id, _json_body()))
 
     # ---------------------------------------------------------------- discovery
 

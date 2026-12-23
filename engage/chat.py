@@ -1,0 +1,354 @@
+"""Discuss one node with the configured model, grounded in the engagement's committed record.
+
+The chat tab answers questions about the node the operator has open: what was observed, what a
+finding claims, what a module run reported, what the rest of the engagement already shows. It is
+a reading aid, not an actor:
+
+* the context is assembled here from the committed document, never from the request body, so the
+  model only ever sees records this server holds;
+* nothing the model says is parsed back into an action. There is no route, module path or target
+  it can name that changes anything — a module still runs only when the operator names it;
+* evidence text is included only when the acting role may read that representation, so a
+  restricted original is not leaked into a prompt;
+* an advisory match is described as an attributed reference, never as confirmation, because that
+  is what it is.
+
+The model's reply is returned as text and rendered as Markdown, the same way a note is.
+"""
+
+from __future__ import annotations
+
+import os
+
+from config import DEFAULT_LLM_MODEL
+from constants import EngageChatConstants
+from engage.core import ApiError, can, forbidden, get_doc, invalid, not_found, only_fields
+
+# Fields that describe bookkeeping rather than the record itself.
+_INTERNAL_FIELDS = frozenset((
+    'id', 'engagementId', 'revision', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy', 'kind',
+    'assetId', 'subjectId', 'importId', 'artifactEvidenceId', 'valueHash', 'serviceId', 'nodeId',
+))
+
+# A finding's narrative is long, and the whole point of the tab is to discuss it. An observation's
+# `value` is raw scanner output, which is the substance of that record.
+_LONG_FIELDS = frozenset(('description', 'impact', 'recommendation', 'limitations',
+                          'validationRationale', 'severityRationale', 'outcome', 'value'))
+
+
+def chat_capabilities():
+    """
+    Describes the chat operation the workspace exposes.
+
+    Returns:
+        dict: `chat` (availability and the model that would answer) and the reason it may be off.
+    """
+    configured = bool(os.getenv('LLM_URL') and os.getenv('LLM_KEY'))
+    return {
+        'chat': {
+            'id': 'engage-chat',
+            'available': configured,
+            'model': (os.getenv('LLM_MODEL') or DEFAULT_LLM_MODEL) if configured else '',
+            'requires': ['graph.read'],
+        },
+        'chatUnavailableReason': '' if configured else EngageChatConstants.NOT_CONFIGURED,
+    }
+
+
+def _short(value, limit):
+    """Renders one field value as a single bounded line."""
+    if isinstance(value, bool):
+        return 'yes' if value else 'no'
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return ', '.join(_short(item, limit) for item in value if item is not None) or 'none'
+    if isinstance(value, dict):
+        pairs = ['{}={}'.format(key, _short(item, limit)) for key, item in value.items()
+                 if item is not None and item != '']
+        return ', '.join(pairs) or 'none'
+    text = ' '.join(str(value).split())
+    return text[:limit] + ('…' if len(text) > limit else '')
+
+
+def _record_lines(entity):
+    """
+    Renders an entity's own fields as `name: value` lines.
+
+    Args:
+        entity (dict): Domain record.
+
+    Returns:
+        list: Non-empty lines, in the record's own key order.
+    """
+    lines = []
+    for key, value in entity.items():
+        if key in _INTERNAL_FIELDS or value is None or value == '' or value == []:
+            continue
+        lines.append('{}: {}'.format(key, _short(value, 600 if key in _LONG_FIELDS else 240)))
+    return lines
+
+
+def _evidence_excerpt(doc, user, evidence):
+    """
+    Returns an evidence excerpt the acting role is allowed to read, or None.
+
+    The excerpt follows the same access rule as the preview: a restricted original is not put in
+    a prompt, and a role without `evidence.read-original` gets the redacted derivative or nothing.
+
+    Args:
+        doc (dict): Engagement document.
+        user (dict): Requesting user.
+        evidence (dict): Evidence entity.
+
+    Returns:
+        str: The excerpt, or None when no representation may be read.
+    """
+    from engage.evidence import resolve_content_access
+
+    artifact = doc['artifacts'].get(evidence['id'])
+    if not evidence.get('available') or artifact is None:
+        return None
+    try:
+        variant = resolve_content_access(user, evidence, None)
+    except ApiError:
+        return None
+    text = artifact['derivative'] if variant == 'redacted' else artifact['original']
+    if artifact['encoding'] == 'base64':
+        return '[binary artifact: {} bytes, not shown]'.format(evidence['byteSize'])
+    text = text.strip()
+    if not text:
+        return None
+    limit = EngageChatConstants.MAX_EVIDENCE_CHARS
+    return text[:limit] + ('\n… [truncated]' if len(text) > limit else '')
+
+
+def build_node_context(doc, user, node_id):
+    """
+    Builds the plain-text context the model discusses, and the list of what it contains.
+
+    Args:
+        doc (dict): Engagement document.
+        user (dict): Requesting user.
+        node_id (str): The node the operator has open.
+
+    Returns:
+        tuple: `(context_text, labels)`, where labels name the sections that were included.
+
+    Raises:
+        ApiError: 404 for an unknown node.
+    """
+    node = doc['nodes'].get(node_id)
+    if node is None:
+        raise not_found()
+    entity = doc['entities'][node['entityId']]
+    meta = doc['meta']
+    labels = ['Engagement scope', 'Current node']
+    sections = [
+        '## Engagement',
+        'Name: {}'.format(meta['name']),
+        'Purpose: {}'.format(' '.join(meta['purpose'].split())[:800]),
+        'Permitted assets: {}'.format(', '.join(meta['scope'])),
+        'Window: {} to {}'.format(meta['windowStart'], meta['windowEnd']),
+        '',
+        '## Current node',
+        'Kind: {}'.format(entity['kind']),
+        'Label: {}'.format(node['label']),
+    ]
+    sections.extend(_record_lines(entity))
+
+    # Neighbours: the record this node hangs off, and what hangs off it.
+    neighbours = []
+    for edge in doc['edges'].values():
+        if edge['sourceNodeId'] == node_id:
+            other_id, direction = edge['targetNodeId'], 'out'
+        elif edge['targetNodeId'] == node_id:
+            other_id, direction = edge['sourceNodeId'], 'in'
+        else:
+            continue
+        other = doc['nodes'].get(other_id)
+        if other is None:
+            continue
+        neighbours.append((edge['relationship'], direction, other,
+                           doc['entities'][other['entityId']]))
+    if neighbours:
+        labels.append('Linked entities')
+        sections.extend(['', '## Linked entities ({})'.format(len(neighbours))])
+        for relationship, direction, other, other_entity in neighbours[:EngageChatConstants.MAX_NEIGHBOURS]:
+            arrow = '->' if direction == 'out' else '<-'
+            summary = other_entity.get('title') or other_entity.get('recommendation') or ''
+            if other_entity['kind'] == 'finding':
+                summary = '{} (severity {}, validation {})'.format(
+                    other_entity['title'], other_entity['severity'], other_entity['validation'])
+            elif other_entity['kind'] == 'service':
+                summary = '{} {}/{} {}'.format(
+                    other_entity.get('product') or other_entity.get('name') or 'service',
+                    other_entity['port'], other_entity['transport'].upper(),
+                    other_entity.get('version') or '')
+            sections.append('- {} [{}] {} — {}'.format(
+                arrow, relationship, '{} {}'.format(other['entityKind'], other['label']),
+                _short(summary, 240)))
+        if len(neighbours) > EngageChatConstants.MAX_NEIGHBOURS:
+            sections.append('(and {} more not shown)'.format(
+                len(neighbours) - EngageChatConstants.MAX_NEIGHBOURS))
+
+    # Evidence the role may read, which is what a finding is actually argued from. The node itself
+    # is included when it is an artifact, so opening one discusses the artifact.
+    evidence_items = []
+    if entity['kind'] == 'evidence':
+        evidence_items.append(('this record', entity))
+    for relationship, direction, other, other_entity in neighbours:
+        if other_entity['kind'] == 'evidence':
+            evidence_items.append((relationship, other_entity))
+    if evidence_items:
+        labels.append('Evidence excerpts')
+        sections.extend(['', '## Evidence'])
+        for relationship, evidence in evidence_items[:EngageChatConstants.MAX_EVIDENCE_ITEMS]:
+            sections.append('### {} ({}, source: {})'.format(
+                evidence['title'], relationship, _short(evidence.get('source') or 'unknown', 120)))
+            if evidence.get('limitations'):
+                sections.append('Limitations: {}'.format(_short(evidence['limitations'], 400)))
+            excerpt = _evidence_excerpt(doc, user, evidence)
+            sections.append(excerpt if excerpt else
+                            '[not readable by this role, or no text representation]')
+
+    # Operator notes carry the reasoning that is not in the records.
+    notes = [note for note in doc['notes'].values() if note['nodeId'] == node_id]
+    notes.sort(key=lambda item: item.get('createdAt') or '', reverse=True)
+    if notes:
+        labels.append('Operator notes')
+        sections.extend(['', '## Operator notes ({})'.format(len(notes))])
+        for note in notes[:8]:
+            sections.append('- {} ({}): {}'.format(
+                note['authorName'], note['createdAt'], _short(note['text'], 500)))
+
+    # What already happened here, so the model does not propose a step that was taken.
+    history = [item for item in doc['history']
+               if item.get('nodeId') == node_id or item.get('entityId') == entity['id']]
+    history.sort(key=lambda item: item.get('at') or '', reverse=True)
+    if history:
+        labels.append('Recent activity')
+        sections.extend(['', '## Recent activity on this node'])
+        for item in history[:6]:
+            sections.append('- {} {}: {}'.format(
+                item['at'], item['actorName'], _short(item['summary'], 200)))
+
+    # The rest of the engagement, so the discussion can use what earlier steps found.
+    findings = [item for item in doc['entities'].values() if item['kind'] == 'finding']
+    if findings:
+        labels.append('Engagement findings')
+        findings.sort(key=lambda item: (item['severity'], item['title']))
+        sections.extend(['', '## Findings recorded in this engagement ({})'.format(len(findings))])
+        for finding in findings[:20]:
+            sections.append('- {} — severity {}, validation {}, remediation {}'.format(
+                _short(finding['title'], 160), finding['severity'], finding['validation'],
+                finding['remediationStatus']))
+        if len(findings) > 20:
+            # Say what was left out, so the model reports a gap instead of guessing at one.
+            sections.append('(and {} more findings not shown; ask about one by name to focus on it)'
+                            .format(len(findings) - 20))
+
+    text = '\n'.join(sections)
+    cap = EngageChatConstants.MAX_CONTEXT_CHARS
+    return text[:cap], labels
+
+
+def _turns(body):
+    """
+    Validates the prior conversation the client replays.
+
+    The client sends the turns it is showing, so a reload continues the same discussion. They are
+    replayed as conversation, never treated as instructions to the server.
+
+    Args:
+        body (dict): Request body.
+
+    Returns:
+        list: `{'question', 'answer'}` pairs, oldest first, bounded.
+
+    Raises:
+        ApiError: 422 when the shape is not a list of question/answer pairs.
+    """
+    raw = body.get('turns')
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise invalid('turns must be a list.', {'field': 'turns'})
+    turns = []
+    for item in raw[-EngageChatConstants.MAX_QUESTION_TURNS:]:
+        if not isinstance(item, dict):
+            raise invalid('Each turn must be a question and an answer.', {'field': 'turns'})
+        question = item.get('question')
+        answer = item.get('answer')
+        if not isinstance(question, str) or not isinstance(answer, str):
+            raise invalid('Each turn must be a question and an answer.', {'field': 'turns'})
+        if not question.strip() or not answer.strip():
+            raise invalid('Each turn must be a question and an answer.', {'field': 'turns'})
+        turns.append({'question': question.strip()[:EngageChatConstants.MAX_QUESTION_CHARS],
+                      'answer': answer.strip()[:4000]})
+    return turns
+
+
+def ask_about_node(ctx, user, engagement_id, node_id, body, client=None):
+    """
+    Answers one question about a node from the engagement's committed record.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Requesting user.
+        engagement_id (str): Engagement identifier.
+        node_id (str): The node the operator has open.
+        body (dict): `question`, plus the prior `turns` the client is showing.
+        client (LLMClient): Injected by tests.
+
+    Returns:
+        dict: `answer`, the `model` that answered, and the `context` labels that were used.
+
+    Raises:
+        ApiError: 403 without `graph.read`, 404 for an unknown node, 422 for a refused question,
+            502 when the model fails, 503 when no endpoint is configured.
+    """
+    doc = get_doc(ctx, user, engagement_id)
+    if not can(user, 'graph.read'):
+        raise forbidden('Not permitted to discuss this engagement.')
+    only_fields(body, ['question', 'turns'])
+    question = body.get('question')
+    question = question.strip() if isinstance(question, str) else ''
+    if not question:
+        raise invalid(EngageChatConstants.EMPTY_QUESTION, {'field': 'question'})
+    if len(question) > EngageChatConstants.MAX_QUESTION_CHARS:
+        raise invalid(EngageChatConstants.QUESTION_TOO_LONG.format(
+            limit=EngageChatConstants.MAX_QUESTION_CHARS), {'field': 'question'})
+    turns = _turns(body)
+    context, labels = build_node_context(doc, user, node_id)
+
+    from advising.llm import LLMClient, LLMConfigurationError, LLMRequestError, load_prompts
+
+    if client is None:
+        try:
+            # interactive=False: a web request must fail fast, never wait on a stdin prompt.
+            client = LLMClient(interactive=False,
+                               request_timeout=EngageChatConstants.REQUEST_TIMEOUT)
+        except LLMConfigurationError as error:
+            print('[engage] chat is not configured: {}'.format(error))
+            raise ApiError(503, 'llm_unconfigured', EngageChatConstants.NOT_CONFIGURED)
+
+    prompts = load_prompts('discuss_node_prompt')
+    messages = [{'role': 'system',
+                 'content': '{}\n\n{}'.format(prompts['system'].rstrip(),
+                                              prompts['context'].strip().format(
+                                                  node_context=context))}]
+    for turn in turns:
+        messages.append({'role': 'user', 'content': turn['question']})
+        messages.append({'role': 'assistant', 'content': turn['answer']})
+    messages.append({'role': 'user', 'content': prompts['user'].strip().format(question=question)})
+
+    try:
+        answer = client.complete(messages)
+    except LLMRequestError as error:
+        print('[engage] chat request failed: {!r}'.format(error))
+        raise ApiError(502, 'llm_failed', EngageChatConstants.LLM_FAILED)
+    answer = (answer or '').strip()
+    if not answer:
+        raise ApiError(502, 'llm_failed', EngageChatConstants.EMPTY_REPLY)
+    return {'answer': answer, 'model': client.model, 'context': labels}
