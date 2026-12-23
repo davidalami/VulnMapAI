@@ -7,3 +7,8 @@ __pycache__/
 
 # Cursor workspace config
 .cursor/
+
+# Engage workspace database and built client
+report/engage-db.json
+ui/node_modules/
+ui/dist/

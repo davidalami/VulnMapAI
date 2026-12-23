@@ -131,6 +131,9 @@ class DecisionRankConstants:
     MAX_QUESTIONS = 128
     # Yes-probability. The model does not make the keep/drop decision; this cutoff does.
     NOUL_CUTOFF = 0.5
+    # A label part in more than this share of module paths names a category ("http"), not a
+    # service, so the shortlist matches the whole label instead of that part.
+    FRAGMENT_MAX_SHARE = 0.05
     # Mammoth's context is 16,000 tokens per question, shared state included. SystemOne
     # rejects a question that does not fit instead of truncating it, which would discard
     # the whole batch. Descriptions in the index are far below this cap.
@@ -162,6 +165,13 @@ class ExploitManagerConstants:
     MSF_TIMEDOUT = "Timed out waiting for MSF service to start!"
     NO_HOST_OPTION = "The module has no host option, so it was not launched."
     NO_SESSION = "The module ran but opened no session."
+    # Prefix for the reason MSF itself gave. Kept separate from NO_SESSION so the two are
+    # never confused: this one says the module reported a failure, and why.
+    MODULE_FAILED = "The module reported a failure: {reason}"
+    MODULE_FAILED_UNKNOWN = "The module reported a failure but gave no reason."
+    # module.results answers shortly after execute(); a brief wait is enough to read it.
+    RESULT_RETRIES = 3
+    RESULT_DELAY_SECONDS = 2
     AUXILIARY_PREFIX = "auxiliary/"
     AUXILIARY_SESSION = "The auxiliary module opened a session."
     AUXILIARY_NO_SESSION = "The auxiliary module ran but opened no session."

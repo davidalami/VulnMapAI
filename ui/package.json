@@ -1,0 +1,32 @@
+{
+  "name": "vulnmapai-engage-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VulnMapAI Engage workspace client (served by the Python application in this repository)",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node build.mjs --shared-only && node --test test/",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@xyflow/react": "12.12.1",
+    "elkjs": "0.12.2",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "zustand": "4.5.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "0.25.10",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=18.19"
+  }
+}

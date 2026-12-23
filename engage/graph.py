@@ -1,0 +1,727 @@
+"""Graph and entity services: typed nodes and edges over domain records, read models, notes.
+
+Nodes exist so the graph has something stable to select and lay out. The domain record behind
+a node is the truth; a node only carries the label and revision the canvas draws.
+"""
+
+from __future__ import annotations
+
+from engage.contracts import ENTITY_ID_PREFIX, RELATIONSHIP_SCHEMA, is_relationship_allowed
+from engage.core import (
+    can, check_revision, commit, empty_engagement_doc, forbidden, get_doc, has_grant, invalid,
+    iso_date, new_id, not_found, only_fields, require_permission, str_field,
+)
+from engage.identifiers import match_scope, parse_identifier, parse_scope_entry
+
+
+def label_for(entity):
+    """
+    Builds the short label a graph node shows.
+
+    Args:
+        entity (dict): Domain record.
+
+    Returns:
+        str: Display label.
+    """
+    kind = entity['kind']
+    if kind == 'asset':
+        return entity.get('displayName') or entity['identifier']
+    if kind == 'service':
+        return '{}/{}'.format(entity['port'], entity['transport'].upper())
+    if kind == 'technology':
+        return '{} {}'.format(entity['name'], entity['version']) if entity.get('version') else entity['name']
+    if kind == 'endpoint':
+        return '{} {}'.format(entity['method'], entity['path'])
+    if kind in ('observation', 'finding', 'evidence'):
+        return entity['title']
+    if kind == 'remediation':
+        recommendation = entity['recommendation']
+        return '{}…'.format(recommendation[:77]) if len(recommendation) > 80 else recommendation
+    return entity['id']
+
+
+def create_entity(tx, kind, fields, with_node=True):
+    """
+    Creates a domain record inside a transaction.
+
+    Args:
+        tx (Transaction): Open transaction.
+        kind (str): Entity kind.
+        fields (dict): Kind-specific fields.
+        with_node (bool): Whether to give the record a graph node.
+
+    Returns:
+        dict: The new entity.
+    """
+    entity = {
+        'id': new_id(ENTITY_ID_PREFIX[kind]),
+        'engagementId': tx.doc['meta']['id'],
+        'revision': 1,
+        'createdAt': tx.now,
+        'updatedAt': tx.now,
+        'createdBy': tx.user['id'],
+        'updatedBy': tx.user['id'],
+        'kind': kind,
+    }
+    entity.update(fields)
+    tx.doc['entities'][entity['id']] = entity
+    if with_node:
+        ensure_node(tx, entity)
+    tx.touch()
+    return entity
+
+
+def ensure_node(tx, entity):
+    """
+    Returns the entity's graph node, creating it when absent.
+
+    Args:
+        tx (Transaction): Open transaction.
+        entity (dict): Domain record.
+
+    Returns:
+        dict: The node.
+    """
+    existing = tx.doc['nodeByEntity'].get(entity['id'])
+    if existing:
+        return tx.doc['nodes'][existing]
+    node = {
+        'id': new_id('nod'),
+        'engagementId': tx.doc['meta']['id'],
+        'entityKind': entity['kind'],
+        'entityId': entity['id'],
+        'label': label_for(entity),
+        'revision': entity['revision'],
+    }
+    tx.doc['nodes'][node['id']] = node
+    tx.doc['nodeByEntity'][entity['id']] = node['id']
+    tx.touch()
+    return node
+
+
+def refresh_label(tx, entity):
+    """
+    Rewrites a node's label after the entity's label fields changed.
+
+    Args:
+        tx (Transaction): Open transaction.
+        entity (dict): Domain record.
+    """
+    node_id = tx.doc['nodeByEntity'].get(entity['id'])
+    if node_id:
+        tx.doc['nodes'][node_id]['label'] = label_for(entity)
+
+
+def ensure_edge(tx, source_entity_id, target_entity_id, relationship, provenance_id=None):
+    """
+    Adds a typed edge, or returns the equivalent existing one.
+
+    Args:
+        tx (Transaction): Open transaction.
+        source_entity_id (str): Source entity.
+        target_entity_id (str): Target entity.
+        relationship (str): Relationship name from the closed schema.
+        provenance_id (str): Import or record that justifies the edge.
+
+    Returns:
+        tuple: `(edge, created)`.
+
+    Raises:
+        ApiError: 422 when the ends do not exist, are the same, or the pair is not allowed.
+    """
+    source = tx.doc['entities'].get(source_entity_id)
+    target = tx.doc['entities'].get(target_entity_id)
+    if not source or not target:
+        raise invalid('Both ends of a relationship must exist in this engagement.')
+    if source['id'] == target['id']:
+        raise invalid('An entity cannot be related to itself.')
+    if not is_relationship_allowed(relationship, source['kind'], target['kind']):
+        raise invalid('Relationship "{}" is not allowed from {} to {}.'.format(
+            relationship, source['kind'], target['kind']), {'relationship': relationship})
+    source_node = ensure_node(tx, source)
+    target_node = ensure_node(tx, target)
+    key = '{}|{}|{}'.format(source_node['id'], target_node['id'], relationship)
+    existing_id = tx.doc['edgeKeys'].get(key)
+    if existing_id:
+        edge = tx.doc['edges'][existing_id]
+        if provenance_id and provenance_id not in edge['provenanceIds']:
+            edge['provenanceIds'].append(provenance_id)
+        return edge, False
+    edge = {
+        'id': new_id('edg'),
+        'engagementId': tx.doc['meta']['id'],
+        'sourceNodeId': source_node['id'],
+        'targetNodeId': target_node['id'],
+        'relationship': relationship,
+        'provenanceIds': [provenance_id] if provenance_id else [],
+    }
+    tx.doc['edges'][edge['id']] = edge
+    tx.doc['edgeKeys'][key] = edge['id']
+    tx.touch()
+    return edge, True
+
+
+def edges_of(doc, node_id):
+    """
+    Args:
+        doc (dict): Engagement document.
+        node_id (str): Node identifier.
+
+    Returns:
+        list: Edges with either end at that node.
+    """
+    return [edge for edge in doc['edges'].values()
+            if edge['sourceNodeId'] == node_id or edge['targetNodeId'] == node_id]
+
+
+def related(doc, entity_id, relationship, direction):
+    """
+    Lists entities linked to one entity through a relationship.
+
+    Args:
+        doc (dict): Engagement document.
+        entity_id (str): The entity to start from.
+        relationship (str): Relationship name.
+        direction (str): `out` follows source→target, `in` follows target→source.
+
+    Returns:
+        list: Related entities.
+    """
+    node_id = doc['nodeByEntity'].get(entity_id)
+    if not node_id:
+        return []
+    found = []
+    for edge in doc['edges'].values():
+        if edge['relationship'] != relationship:
+            continue
+        if direction == 'out' and edge['sourceNodeId'] == node_id:
+            found.append(doc['entities'][doc['nodes'][edge['targetNodeId']]['entityId']])
+        if direction == 'in' and edge['targetNodeId'] == node_id:
+            found.append(doc['entities'][doc['nodes'][edge['sourceNodeId']]['entityId']])
+    return found
+
+
+# --------------------------------------------------------------------------- engagements
+
+
+def engagement_summary(doc, user):
+    """
+    Args:
+        doc (dict): Engagement document.
+        user (dict): Requesting user.
+
+    Returns:
+        dict: Metadata plus record counts and the access level this user gets.
+    """
+    entities = list(doc['entities'].values())
+    summary = dict(doc['meta'])
+    summary['counts'] = {
+        'assets': sum(1 for e in entities if e['kind'] == 'asset'),
+        'findings': sum(1 for e in entities if e['kind'] == 'finding'),
+        'evidence': sum(1 for e in entities if e['kind'] == 'evidence'),
+    }
+    summary['access'] = 'full' if can(user, 'graph.read') else 'reports-only'
+    return summary
+
+
+def list_engagements(ctx, user):
+    """
+    Args:
+        ctx (Context): The store.
+        user (dict): Requesting user.
+
+    Returns:
+        list: Accessible engagements, most recently updated first.
+    """
+    accessible = [doc for doc in ctx.db['engagements'].values() if has_grant(doc, user)]
+    summaries = [engagement_summary(doc, user) for doc in accessible]
+    summaries.sort(key=lambda item: item.get('updatedAt') or '', reverse=True)
+    return summaries
+
+
+def create_engagement(ctx, user, body):
+    """
+    Creates an engagement the acting user owns, granting every known identity access.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        body (dict): `name`, `purpose`, `ownerId`, `scope`, `windowStart`, `windowEnd`.
+
+    Returns:
+        dict: The new engagement summary.
+
+    Raises:
+        ApiError: 403 without `engagement.create`, 422 with field-level detail.
+    """
+    require_permission(ctx, user, None, 'engagement.create', 'create engagements')
+    only_fields(body, ['name', 'purpose', 'ownerId', 'scope', 'windowStart', 'windowEnd'])
+    fields = {}
+    name = body.get('name').strip() if isinstance(body.get('name'), str) else ''
+    if len(name) < 3:
+        fields['name'] = 'Enter an engagement name of at least 3 characters.'
+    elif len(name) > 120:
+        fields['name'] = 'Name must be at most 120 characters.'
+    purpose = body.get('purpose').strip() if isinstance(body.get('purpose'), str) else ''
+    if len(purpose) < 10:
+        fields['purpose'] = 'Describe the purpose and authorization of the assessment (at least 10 characters).'
+    elif len(purpose) > 2000:
+        fields['purpose'] = 'Purpose must be at most 2000 characters.'
+    owner = next((item for item in ctx.db['users'] if item['id'] == body.get('ownerId')), None)
+    if owner is None:
+        fields['ownerId'] = 'Select an engagement owner.'
+    scope = []
+    raw_scope = body.get('scope')
+    if not isinstance(raw_scope, list) or len(raw_scope) == 0:
+        fields['scope'] = 'List at least one permitted asset (address, CIDR block, hostname or *.domain).'
+    elif len(raw_scope) > 200:
+        fields['scope'] = 'At most 200 scope entries are supported.'
+    else:
+        rejected = []
+        for raw in raw_scope:
+            parsed = parse_scope_entry(raw)
+            if not parsed['ok']:
+                rejected.append(parsed['reason'])
+            elif parsed['canonical'] not in scope:
+                scope.append(parsed['canonical'])
+        if rejected:
+            fields['scope'] = ' '.join(rejected)
+    start = body.get('windowStart')
+    end = body.get('windowEnd')
+    start_ms = _epoch(start)
+    end_ms = _epoch(end)
+    if start_ms is None:
+        fields['windowStart'] = 'Enter the start of the assessment window.'
+    if end_ms is None:
+        fields['windowEnd'] = 'Enter the end of the assessment window.'
+    if start_ms is not None and end_ms is not None and end_ms <= start_ms:
+        fields['windowEnd'] = 'The window must end after it starts.'
+    if fields:
+        raise invalid('Some engagement details are missing or invalid.', {'fields': fields})
+
+    timestamp = _now(ctx)
+    meta = {
+        'id': new_id('eng'), 'name': name, 'purpose': purpose,
+        'ownerId': owner['id'], 'ownerName': owner['name'], 'scope': scope,
+        'windowStart': iso_date(start, 'windowStart', required=True),
+        'windowEnd': iso_date(end, 'windowEnd', required=True),
+        'revision': 1, 'createdAt': timestamp, 'updatedAt': timestamp, 'synthetic': False,
+    }
+    doc = empty_engagement_doc(meta)
+    for known in ctx.db['users']:
+        doc['grants'][known['id']] = True
+    doc['history'].append({
+        'id': new_id('his'), 'at': timestamp, 'actorId': user['id'], 'actorName': user['name'],
+        'action': 'engagement.create', 'summary': 'Created engagement "{}"'.format(name),
+        'entityId': None, 'nodeId': None, 'engagementRevision': 1, 'outcome': 'ok', 'details': None,
+    })
+    ctx.db['engagements'][meta['id']] = doc
+    ctx.save()
+    return engagement_summary(doc, user)
+
+
+def _epoch(value):
+    """Parses a date for validation only, returning milliseconds or None."""
+    from engage.core import parse_time
+    return parse_time(value)
+
+
+def _now(ctx):
+    """Returns the current time as the store reports it."""
+    from engage.core import now_iso
+    return now_iso()
+
+
+# --------------------------------------------------------------------------- assets
+
+
+def add_assets(ctx, user, engagement_id, body):
+    """
+    Adds targets to an engagement, refusing anything outside the permitted scope.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        engagement_id (str): Target engagement.
+        body (dict): `identifiers`, a list of strings.
+
+    Returns:
+        dict: `results` (one per input) and the committed `revision`.
+
+    Raises:
+        ApiError: 403 without `asset.add`, 422 for a malformed request.
+    """
+    doc0 = get_doc(ctx, user, engagement_id)
+    require_permission(ctx, user, doc0, 'asset.add', 'add targets')
+    only_fields(body, ['identifiers'])
+    identifiers = body.get('identifiers')
+    if not isinstance(identifiers, list) or len(identifiers) == 0:
+        raise invalid('Provide at least one identifier.')
+    if len(identifiers) > 100:
+        raise invalid('Add at most 100 targets at a time.')
+
+    def mutator(tx):
+        results = []
+        for raw in identifiers:
+            text = raw.strip() if isinstance(raw, str) else ''
+            parsed = parse_identifier(text)
+            if not parsed['ok']:
+                results.append({'input': text, 'status': 'rejected', 'reason': parsed['reason']})
+                continue
+            entry = match_scope(parsed['canonical'], tx.doc['meta']['scope'])
+            if entry is None:
+                results.append({'input': text, 'status': 'rejected',
+                                'reason': 'Outside the engagement\'s permitted assets. Update the scope '
+                                          'through an engagement change, not by adding the target.'})
+                continue
+            key = 'asset|{}'.format(parsed['canonical'])
+            existing_id = tx.doc['keys'].get(key)
+            if existing_id:
+                results.append({'input': text, 'status': 'duplicate', 'identifier': parsed['canonical'],
+                                'nodeId': tx.doc['nodeByEntity'].get(existing_id),
+                                'reason': 'Already a target in this engagement; reconciled with the existing asset.'})
+                continue
+            asset = create_entity(tx, 'asset', {
+                'identifier': parsed['canonical'], 'identifierType': parsed['type'],
+                'displayName': parsed['canonical'], 'scopeEntry': entry, 'addedVia': 'operator',
+                'lastObservedAt': None,
+            })
+            tx.doc['keys'][key] = asset['id']
+            tx.log('asset.add', 'Added target {}'.format(parsed['canonical']), {'entityId': asset['id']})
+            results.append({'input': text, 'status': 'created', 'identifier': parsed['canonical'],
+                            'nodeId': tx.doc['nodeByEntity'][asset['id']]})
+        return {'results': results}
+
+    result = commit(ctx, engagement_id, user, mutator)
+    result['revision'] = ctx.db['engagements'][engagement_id]['meta']['revision']
+    return result
+
+
+# --------------------------------------------------------------------------- read models
+
+
+def read_graph(ctx, user, engagement_id):
+    """
+    Reads the whole committed graph.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Requesting user.
+        engagement_id (str): Engagement identifier.
+
+    Returns:
+        dict: `engagementId`, `revision`, `nodes` (with their entity and note count) and `edges`.
+
+    Raises:
+        ApiError: 403 for a reports-only role.
+    """
+    doc = get_doc(ctx, user, engagement_id)
+    if not can(user, 'graph.read'):
+        require_permission(ctx, user, doc, 'graph.read',
+                           'read the graph. Your role can open published reports only')
+    note_counts = {}
+    for note in doc['notes'].values():
+        note_counts[note['nodeId']] = note_counts.get(note['nodeId'], 0) + 1
+    nodes = []
+    for node in doc['nodes'].values():
+        item = dict(node)
+        item['entity'] = doc['entities'][node['entityId']]
+        item['noteCount'] = note_counts.get(node['id'], 0)
+        nodes.append(item)
+    return {
+        'engagementId': engagement_id,
+        'revision': doc['meta']['revision'],
+        'nodes': nodes,
+        'edges': list(doc['edges'].values()),
+    }
+
+
+def _get_node(doc, node_id):
+    """Resolves a node or raises a non-disclosing 404."""
+    node = doc['nodes'].get(node_id)
+    if node is None:
+        raise not_found()
+    return node
+
+
+def read_node_detail(ctx, user, engagement_id, node_id):
+    """
+    Reads one node with its notes, history, evidence, observations and links.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Requesting user.
+        engagement_id (str): Engagement identifier.
+        node_id (str): Node identifier.
+
+    Returns:
+        dict: The node detail.
+    """
+    doc = get_doc(ctx, user, engagement_id)
+    if not can(user, 'graph.read'):
+        raise forbidden('Not permitted to read the graph.')
+    node = _get_node(doc, node_id)
+    entity = doc['entities'][node['entityId']]
+    evidence = []
+    linked = []
+    for edge in edges_of(doc, node_id):
+        outgoing = edge['sourceNodeId'] == node_id
+        other = doc['nodes'][edge['targetNodeId'] if outgoing else edge['sourceNodeId']]
+        other_entity = doc['entities'][other['entityId']]
+        linked.append({
+            'nodeId': other['id'], 'relationship': edge['relationship'],
+            'direction': 'out' if outgoing else 'in', 'label': other['label'],
+            'entityKind': other['entityKind'],
+        })
+        if other_entity['kind'] == 'evidence':
+            evidence.append({'nodeId': other['id'], 'relationship': edge['relationship'],
+                             'evidence': other_entity})
+    observations = [e for e in doc['entities'].values()
+                    if e['kind'] == 'observation' and (e.get('subjectId') == entity['id'] or e['id'] == entity['id'])]
+    observations.sort(key=lambda item: item.get('observedAt') or '', reverse=True)
+    # Import artifacts behind those observations are evidence too, even without a graph node.
+    artifact_ids = {item.get('artifactEvidenceId') for item in observations if item.get('artifactEvidenceId')}
+    known = {item['evidence']['id'] for item in evidence}
+    for artifact_id in artifact_ids:
+        artifact = doc['entities'].get(artifact_id)
+        if artifact and artifact_id not in known:
+            evidence.append({'nodeId': doc['nodeByEntity'].get(artifact_id, ''),
+                             'relationship': 'describes', 'evidence': artifact})
+    history = [item for item in doc['history']
+               if item.get('nodeId') == node_id or item.get('entityId') == entity['id']]
+    history.sort(key=lambda item: item.get('at') or '', reverse=True)
+    notes = [note for note in doc['notes'].values() if note['nodeId'] == node_id]
+    notes.sort(key=lambda item: item.get('createdAt') or '', reverse=True)
+    detail_node = dict(node)
+    detail_node['entity'] = entity
+    detail_node['noteCount'] = len(notes)
+    detail = {'node': detail_node, 'notes': notes, 'history': history, 'evidence': evidence,
+              'observations': observations, 'linked': linked}
+    if entity['kind'] == 'asset':
+        detail['scope'] = {'entry': match_scope(entity['identifier'], doc['meta']['scope']),
+                           'permitted': list(doc['meta']['scope'])}
+    return detail
+
+
+def read_history(ctx, user, engagement_id, limit=100):
+    """
+    Reads the most recent audit entries.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Requesting user.
+        engagement_id (str): Engagement identifier.
+        limit (int): Maximum entries returned.
+
+    Returns:
+        list: Newest first.
+    """
+    doc = get_doc(ctx, user, engagement_id)
+    if not can(user, 'graph.read'):
+        raise forbidden('Not permitted to read engagement history.')
+    return list(reversed(doc['history'][-limit:]))
+
+
+# --------------------------------------------------------------------------- notes
+
+
+def add_note(ctx, user, engagement_id, node_id, body):
+    """
+    Adds an operator note to a node.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        engagement_id (str): Engagement identifier.
+        node_id (str): Node to annotate.
+        body (dict): `text`.
+
+    Returns:
+        dict: The new note.
+    """
+    doc0 = get_doc(ctx, user, engagement_id)
+    require_permission(ctx, user, doc0, 'note.write', 'add notes')
+    only_fields(body, ['text'])
+    text = str_field(body.get('text'), 'Note', max_length=5000, required=True)
+
+    def mutator(tx):
+        node = _get_node(tx.doc, node_id)
+        note = {
+            'id': new_id('not'), 'nodeId': node_id, 'text': text,
+            'authorId': user['id'], 'authorName': user['name'],
+            'createdAt': tx.now, 'updatedAt': tx.now, 'revision': 1,
+        }
+        tx.doc['notes'][note['id']] = note
+        tx.touch()
+        tx.log('note.add', 'Added a note on {}'.format(node['label']),
+               {'nodeId': node_id, 'entityId': node['entityId']})
+        return note
+
+    return commit(ctx, engagement_id, user, mutator)
+
+
+def edit_note(ctx, user, engagement_id, note_id, body):
+    """
+    Edits a note the acting user wrote.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        engagement_id (str): Engagement identifier.
+        note_id (str): Note identifier.
+        body (dict): `text` and `expectedRevision`.
+
+    Returns:
+        dict: The updated note.
+    """
+    doc0 = get_doc(ctx, user, engagement_id)
+    require_permission(ctx, user, doc0, 'note.write', 'edit notes')
+    only_fields(body, ['text', 'expectedRevision'])
+    text = str_field(body.get('text'), 'Note', max_length=5000, required=True)
+
+    def mutator(tx):
+        note = tx.doc['notes'].get(note_id)
+        if note is None:
+            raise not_found()
+        if note['authorId'] != user['id'] and user['role'] != 'administrator':
+            raise forbidden('Only the author can edit this note.')
+        check_revision(note, body.get('expectedRevision'), 'This note')
+        note['text'] = text
+        note['revision'] += 1
+        note['updatedAt'] = tx.now
+        tx.touch()
+        node = tx.doc['nodes'][note['nodeId']]
+        tx.log('note.edit', 'Edited a note on {}'.format(node['label']),
+               {'nodeId': note['nodeId'], 'entityId': node['entityId']})
+        return note
+
+    return commit(ctx, engagement_id, user, mutator)
+
+
+# --------------------------------------------------------------------------- manual links
+
+
+def add_edge(ctx, user, engagement_id, body):
+    """
+    Links two existing nodes with a typed relationship.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        engagement_id (str): Engagement identifier.
+        body (dict): `sourceNodeId`, `targetNodeId`, `relationship`.
+
+    Returns:
+        dict: `edge` and whether it was `created`.
+    """
+    doc0 = get_doc(ctx, user, engagement_id)
+    require_permission(ctx, user, doc0, 'evidence.add', 'link evidence')
+    only_fields(body, ['sourceNodeId', 'targetNodeId', 'relationship'])
+
+    def mutator(tx):
+        source = _get_node(tx.doc, body.get('sourceNodeId'))
+        target = _get_node(tx.doc, body.get('targetNodeId'))
+        relationship = body.get('relationship')
+        if relationship not in RELATIONSHIP_SCHEMA:
+            raise invalid('Unknown relationship.')
+        edge, created = ensure_edge(tx, source['entityId'], target['entityId'], relationship)
+        if created:
+            tx.log('edge.add', 'Linked {} —{}→ {}'.format(
+                source['label'], RELATIONSHIP_SCHEMA[relationship][0], target['label']),
+                {'nodeId': target['id'], 'entityId': target['entityId']})
+            tx.event('evidence.updated', {'nodeIds': [source['id'], target['id']]})
+        return {'edge': edge, 'created': created}
+
+    return commit(ctx, engagement_id, user, mutator)
+
+
+# --------------------------------------------------------------------------- view state
+
+
+def read_view(ctx, user, engagement_id):
+    """
+    Reads this user's saved layout for one engagement.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Requesting user.
+        engagement_id (str): Engagement identifier.
+
+    Returns:
+        dict: The saved view, or an empty one.
+    """
+    doc = get_doc(ctx, user, engagement_id)
+    return doc['views'].get(user['id']) or {
+        'engagementId': engagement_id, 'userId': user['id'], 'positions': {},
+        'pinnedNodeIds': [], 'collapsedNodeIds': [], 'viewport': None,
+        'direction': 'RIGHT', 'revision': 0,
+    }
+
+
+def save_view(ctx, user, engagement_id, body):
+    """
+    Saves this user's layout. Layout is not domain data, so it never bumps the revision.
+
+    Unknown node ids from the client are dropped rather than trusted.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Requesting user.
+        engagement_id (str): Engagement identifier.
+        body (dict): Positions, pinned/collapsed ids, viewport and direction.
+
+    Returns:
+        dict: `view` and whether a newer copy was `overwroteNewer`.
+    """
+    doc = get_doc(ctx, user, engagement_id)
+    only_fields(body, ['positions', 'pinnedNodeIds', 'collapsedNodeIds', 'viewport',
+                       'direction', 'revision', 'engagementId', 'userId'])
+    positions = {}
+    raw_positions = body.get('positions')
+    if isinstance(raw_positions, dict):
+        for node_id, position in raw_positions.items():
+            if node_id not in doc['nodes'] or not isinstance(position, dict):
+                continue
+            try:
+                x = float(position.get('x'))
+                y = float(position.get('y'))
+            except (TypeError, ValueError):
+                continue
+            positions[node_id] = {'x': round(x), 'y': round(y)}
+
+    def known_ids(value):
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, str) and item in doc['nodes']]
+
+    viewport = None
+    raw_viewport = body.get('viewport')
+    if isinstance(raw_viewport, dict):
+        try:
+            x = float(raw_viewport.get('x'))
+            y = float(raw_viewport.get('y'))
+            zoom = float(raw_viewport.get('zoom'))
+            viewport = {'x': x, 'y': y, 'zoom': min(4.0, max(0.05, zoom))}
+        except (TypeError, ValueError):
+            viewport = None
+
+    previous = doc['views'].get(user['id'])
+    previous_revision = body.get('revision')
+    overwrote_newer = bool(
+        previous and isinstance(previous_revision, (int, float))
+        and previous['revision'] > previous_revision
+    )
+    view = {
+        'engagementId': engagement_id,
+        'userId': user['id'],
+        'positions': positions,
+        'pinnedNodeIds': known_ids(body.get('pinnedNodeIds')),
+        'collapsedNodeIds': known_ids(body.get('collapsedNodeIds')),
+        'viewport': viewport,
+        'direction': 'RIGHT' if body.get('direction') == 'RIGHT' else 'DOWN',
+        'revision': (previous['revision'] if previous else 0) + 1,
+    }
+    doc['views'][user['id']] = view
+    ctx.save()
+    return {'view': view, 'overwroteNewer': overwrote_newer}

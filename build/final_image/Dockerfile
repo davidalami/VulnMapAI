@@ -5,11 +5,13 @@ FROM quantumcrack/vulnmapai-base:0.1 as base
 WORKDIR /app
 COPY advising ./advising
 COPY attack ./attack
+COPY engage ./engage
 COPY exploit ./exploit
 COPY orchestration ./orchestration
 COPY recon ./recon
 COPY report ./report
 COPY resources ./resources
+COPY ui ./ui
 COPY utils ./utils
 COPY webapp ./webapp
 COPY config.py .

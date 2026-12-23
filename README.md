@@ -46,7 +46,7 @@ NVD allows 5 requests per 30 seconds without a key. Lookups run until that windo
 ### Candidate ranking
 Exploit suggestions are ordered by Baseten mammoth, a decision model. This is not a Chat Completions call. VulnMapAI POSTs the discovered service and each shortlisted module to `https://inference.baseten.co/v1/systemone` and reads a yes-probability for each module. A module is kept when that probability is at least 0.5, then sorted highest first.
 
-The shortlist is still the local module index: a module is sent only when its name or description mentions the discovered service. The index is larger than one request (128 questions), and the model is not allowed to name a module path of its own. `version_confirmed` stays a text match against the module. A high probability does not authorize execution. `--authorize-module` and that version match are still required before anything runs.
+The shortlist is still the local module index: a module is sent only when its name or description mentions the discovered service. Product labels and module text rarely agree word for word — nmap reports `OpenSSH` while a module says `SSH`, and `Samba smbd` matches nothing as one string — so the label's parts are matched too, against module names and paths only. A part the index itself uses as a path segment (`ssh`, `ftp`, `smb`) is kept; a part that names a category (`http`, which most modules are filed under) is not. The index is larger than one request (128 questions), and the model is not allowed to name a module path of its own. `version_confirmed` stays a text match against the module. A high probability does not authorize execution. `--authorize-module` and that version match are still required before anything runs.
 
 Set `BASETEN_API_KEY` in `.env`. `BASETEN_MODEL` defaults to `decision-models/baseten-mammoth-27b-latest`. Each question fits in the model's 16,000-token context. Input is billed at $0.10 per million tokens; the answer is not billed. If the key is missing, or the request fails, ranking falls back to the local name/description score and the scan continues.
 
@@ -153,6 +153,105 @@ npx skills add davidalami/VulnMapAI
 ```
 
 Agents working in this checkout also read [AGENTS.md](AGENTS.md). The default skill is a batch scan that writes a run directory under `report/`. The interactive loop is a separate skill and waits for confirmation before each network action.
+
+## Engage workspace (GUI)
+
+The same server also hosts **Engage**, a graph-based assessment workspace, at
+`http://localhost:1337/engage`. It turns a finished scan run into an engagement you can read,
+annotate and report on.
+
+### Running it
+
+The GUI is a separate client under `ui/`, built with Node. **Build it once before starting the
+server**, because `ui/dist/` is gitignored and is not in a fresh checkout:
+
+```bash
+cd ui && npm install --ignore-scripts && npm run build && cd ..
+```
+
+Node 18.19 or newer is required (`ui/package.json` states it). Then start the server and open the
+page:
+
+```bash
+.venv/bin/python main.py --serve
+# open http://localhost:1337/engage
+```
+
+`--serve` never scans. It opens the viewer on the latest run, or the run id you name (the
+directory name under `report/`, not a path):
+
+```bash
+.venv/bin/python main.py --serve 20261222T070551360051Z
+```
+
+To scan and then land in the workspace in one go, run a batch scan without `--no-serve`; the
+viewer stays up when the scan finishes:
+
+```bash
+.venv/bin/python main.py --scope 10.10.10.0/24 --top_ports 500
+```
+
+If you skip the build, `/engage` still returns the HTML shell but `app.js` and `app.css` are 404,
+so you get an unstyled blank page. The server logs no error; build the client and reload. (The page
+route answers 503 only if `ui/web/index.html` itself is missing, which it is not in a checkout.)
+
+### Bringing a run into the workspace
+
+Open `http://localhost:1337/engage`, choose **Engagements → From scan run…**, and pick a run. The
+services, observations, ranked Metasploit candidates and advisories from that run appear as a
+graph. The engagement's permitted assets are the targets the run recorded, so nothing outside the
+scanned scope can be added.
+
+### What you can do from the GUI
+
+- **Search and inspect.** Search by label, identifier or CVE; the node inspector shows provenance,
+  source observations, evidence and history for whatever you select.
+- **Record and review.** Advisories and Metasploit modules are recorded as *potential* findings.
+  Confirming one needs supporting evidence or an explicit reviewer decision.
+- **Run approved discovery.** From a target's Actions tab, start a non-intrusive nmap run (open
+  ports, then versions). The result is imported through the normal pipeline.
+- **Run one Metasploit module.** From a technology's Actions tab, list the modules that mention it,
+  then **Run this module** → **Authorize and run**. The evidence records the executed commands and
+  Metasploit's own output; only a session that actually opens becomes a finding.
+- **Generate reports.** Reports are built from an immutable snapshot, so publishing a version never
+  changes when the findings behind it do.
+
+Roles are enforced by the server: an operator can record, run and draft; a reviewer can publish; a
+reader sees published reports only. Engagements live in `report/engage-db.json`, which is not
+tracked.
+
+### Both network operations are closed requests
+
+Two workspace operations touch the network, and neither accepts a command. Approved discovery takes
+a port count and two flags; a module run takes a node and one module path already in the local
+index. The server re-checks the target against the engagement's permitted assets at the point of
+effect and refuses a hostname, which could resolve somewhere the engagement did not permit. There
+is no command or shell route.
+
+### Docker
+
+The image copies `ui/` but does not run a Node build, and `ui/dist/` is gitignored, so a container
+built from this Dockerfile serves `/engage` without its assets (a blank page). The scan viewer at
+`/` is unaffected. Until a build step is added to `build/final_image/Dockerfile`, use the local
+`.venv` flow above for the GUI, or mount a built `ui/dist/` into the container.
+
+### Building and testing the client
+
+After changing anything under `ui/`:
+
+```bash
+cd ui && npm install --ignore-scripts && npm run build
+```
+
+`npm run typecheck` and `npm test` in `ui/` check the client and its own pure modules. The
+service-side tests are part of the main suite:
+
+```bash
+.venv/bin/python -m pytest tests/ -q --ignore=tests/integration_test.py
+```
+
+`tests/test_engage_e2e.py` drives the real client in headless Chromium against a real server, so
+it needs `pip install playwright` and a Chromium build; it skips itself when either is missing.
 
 ## Support
 If you find any bugs or have feature requests, please open an issue detailing the bug or feature.

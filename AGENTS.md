@@ -43,12 +43,33 @@ One JSON file is written per discovered service, named `<host>_<port>.json` for 
 The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_discovery_result`. The `finding` is the record: an `identity` (host, port, protocol, product, version, script output, and the CPE nmap reported), `candidates` (`path`, `version_confirmed`, `relevance`, best first), `advisory_ids` naming records in `run.json`, `advisory_reason` when the lookup produced nothing, `advisory_match` when a version-less CPE match may be broader than the service, a `status` of `ranked`, `version-confirmed`, or `executed`, and `proof_of_concept`, which is null unless an authorized module returned a session. The ranked candidates are kept whether or not execution was authorized. A high rank does not authorize execution. With no CVE id, lookup uses the CPE first and falls back to a keyword search.
 
 ## Interactive assessment
-
 ```bash
 .venv/bin/python main.py --interactive --scope <cidr-or-ip>
 ```
 
 `--scope` is required and is the only target list. It accepts IPs and CIDRs. Hostnames are rejected. `--udp` and `--ipv6` work here too, and an IPv6 scope needs `--ipv6`. A scan uses the same two passes as a batch scan. The session prompts `y/N` before each network action and treats anything other than `y` or `yes` as no. Do not pass `--auto-approve` unless the user asked to skip that prompt. This mode does not write a run directory and does not start the viewer.
+
+## Engage workspace
+
+The Flask app also serves a graph-based assessment workspace at `/engage`, backed by the
+`engage/` package. It reads finished run directories and never starts a scan by itself.
+
+- A run becomes an engagement through `Engage → From scan run…`, or by posting `runId` to
+  `POST /api/engagements/<id>/imports`. The engagement's permitted assets are the run's
+  recorded targets.
+- `engage/run_adapter.py` maps a run onto the same normalized records the importers use, so a
+  real scan is reconciled exactly like an imported artifact. Advisories become **potential**
+  findings; never report one as confirmed without evidence or a reviewer decision.
+- Two workspace operations touch the network, and both are closed vocabularies rather than
+  command runners: `engage/discovery.py` (an nmap discovery run) and `engage/execution.py`
+  (one Metasploit module the operator names). Each re-checks the target against the
+  engagement's permitted assets at the point of effect and refuses a hostname. A module run
+  records evidence always, and records a finding only when a session actually opens.
+- There is no command or shell route, and none may be added. A request to run an arbitrary
+  command or scan an arbitrary target is a product decision to raise, not a route to bolt on.
+- The client source is `ui/`. Rebuild it with `cd ui && npm run build` after any change there.
+  `ui/dist/` is gitignored, so a fresh checkout needs that build before `/engage` will load.
+- `report/engage-db.json` is the workspace database and is not tracked.
 
 ## Safety
 
