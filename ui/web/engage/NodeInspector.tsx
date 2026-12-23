@@ -14,7 +14,7 @@ import {
   SeverityChip, Tabs, toast, useSubmit, ValidationChip, VerificationChip,
 } from "../ui.tsx";
 import { actionsFor, contextFor, GROUP_ORDER } from "./action-registry.ts";
-import { useChat, type ChatTurn } from "./chat-store.ts";
+import { chatKey, useChat, type ChatTurn } from "./chat-store.ts";
 import { afterWrite, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
 import { KIND_LABEL, kindCounts, KIND_PLURAL, presentNode } from "./entity-presenters.ts";
 import { useGraphView } from "./graph-view-store.ts";
@@ -458,28 +458,43 @@ function priorTurns(turns: ChatTurn[]) {
 function ChatTab({ detail }: { detail: NodeDetail }) {
   const engagementId = useEngage((s) => s.engagementId)!;
   const nodeId = detail.node.id;
-  const turns = useChat((s) => s.threads[nodeId]) ?? [];
+  // Keyed by identity as well as node: an answer may quote evidence only this role could read, so
+  // switching identity must not carry the thread over. The store is read, not subscribed to a
+  // missing key, so a key change re-renders with the other identity's thread.
+  const userId = useApp((s) => s.user?.id);
+  const key = chatKey(userId, nodeId);
+  const turns = useChat((s) => s.threads[key]) ?? [];
   const chat = useApp((s) => s.capabilities?.chat);
   const unavailable = useApp((s) => s.capabilities?.chatUnavailableReason);
   const canRead = useApp((s) => s.permissions.includes("graph.read"));
   const [question, setQuestion] = useState("");
   const submit = useSubmit();
   const endRef = useRef<HTMLDivElement>(null);
+  // A ref, not the `busy` state: two Enter presses in one frame both read the pre-render value.
+  const inFlight = useRef(false);
 
   // A new answer scrolls into view; a long thread would otherwise hide it below the fold.
   useEffect(() => { endRef.current?.scrollIntoView({ block: "nearest" }); }, [turns.length, submit.busy]);
 
   const send = () => {
     const text = question.trim();
-    if (!text) return;
+    if (!text || inFlight.current) return;
     const prior = priorTurns(turns);
+    const askedFor = key;
+    inFlight.current = true;
     submit.run(async () => {
-      const reply = await api.chat(engagementId, nodeId, { question: text, turns: prior });
-      useChat.getState().append(nodeId, {
-        question: text, answer: reply.answer, context: reply.context ?? [],
-        model: reply.model, at: new Date().toISOString(),
-      });
-      setQuestion("");
+      try {
+        const reply = await api.chat(engagementId, nodeId, { question: text, turns: prior });
+        // The identity may have changed while the request was in flight; the answer belongs to
+        // whoever asked, and their thread is the one it goes into.
+        useChat.getState().append(askedFor, {
+          question: text, answer: reply.answer, context: reply.context ?? [],
+          model: reply.model, at: new Date().toISOString(),
+        });
+        setQuestion("");
+      } finally {
+        inFlight.current = false;
+      }
     });
   };
   const disabledReason = !canRead ? "Your role is not permitted to read this engagement."
@@ -487,7 +502,7 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
 
   return (
     <>
-      <Section title="Discuss this finding" aside={turns.length ? <Button small onClick={() => useChat.getState().clear(nodeId)}>Clear</Button> : null}>
+      <Section title="Discuss this finding" aside={turns.length ? <Button small onClick={() => useChat.getState().clear(key)}>Clear</Button> : null}>
         <p className="kit-small kit-secondary">
           Answers come from this engagement&apos;s committed record — the node, what it links to, the evidence
           you may read, and what earlier steps found. The model cannot scan, run a module or change anything.
@@ -519,7 +534,7 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
         <textarea
           className="kit-textarea" aria-label="Question about this record" value={question}
           placeholder="For example: what does this record establish, and what would confirm it?"
-          disabled={!!disabledReason} onChange={(e) => setQuestion(e.target.value)}
+          disabled={!!disabledReason || submit.busy} onChange={(e) => setQuestion(e.target.value)}
           onKeyDown={(e) => {
             // Enter sends; Shift+Enter keeps a newline, so a multi-line question is still possible.
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
