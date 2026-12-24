@@ -112,6 +112,8 @@ export interface Capabilities {
     available: boolean;
     model: string;
     requires?: string[];
+    agentic?: boolean;
+    tools?: string[];
   };
   chatUnavailableReason?: string;
   maxArtifactBytes: number;
@@ -196,6 +198,8 @@ export interface ChatReply {
   model: string;
   /** The record sections the server put in the prompt. */
   context: string[];
+  /** Closed-vocabulary tools the server ran for this answer, when any. */
+  trace?: Array<{ tool: string; arguments: Record<string, unknown>; summary: string }>;
 }
 
 export const api = {
