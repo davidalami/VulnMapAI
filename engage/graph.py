@@ -13,6 +13,14 @@ from engage.core import (
 )
 from engage.identifiers import match_scope, parse_identifier, parse_scope_entry
 
+# Severity order for the advisories a scan matched, worst first.
+_SEVERITY_ORDER = ('critical', 'high', 'medium', 'low', 'informational', 'unknown')
+
+# Bumped whenever the automatic layout changes shape (spacing, node geometry, direction rules).
+# A saved view from an older version is laid out afresh once, because its positions would keep
+# the previous, sparser arrangement in place with no way for the operator to tell why.
+LAYOUT_VERSION = 2
+
 
 def label_for(entity):
     """
@@ -445,6 +453,221 @@ def _get_node(doc, node_id):
     return node
 
 
+# --------------------------------------------------------------- scan records in Overview
+
+# A scan record is attributed to the node an operator would look at for it, not to a node of its
+# own: coverage to the target, the advisory lookup to the service, and the service's findings,
+# NSE output and module candidates to the technology observed on it. These helpers resolve that
+# ownership from the relationships, so the answer follows the graph rather than a hard-coded port.
+
+
+def _neighbour_entity(doc, entity, relationship, direction, kind):
+    """
+    Returns the first neighbour of one kind reached by a relationship.
+
+    Args:
+        doc (dict): Engagement document.
+        entity (dict): Starting entity.
+        relationship (str): Relationship to follow.
+        direction (str): `out` or `in`.
+        kind (str): Entity kind to return.
+
+    Returns:
+        dict: The neighbour, or None.
+    """
+    node_id = doc['nodeByEntity'].get(entity['id'])
+    if not node_id:
+        return None
+    for edge in doc['edges'].values():
+        if edge['relationship'] != relationship:
+            continue
+        if direction == 'out' and edge['sourceNodeId'] != node_id:
+            continue
+        if direction == 'in' and edge['targetNodeId'] != node_id:
+            continue
+        other = doc['nodes'].get(edge['targetNodeId'] if direction == 'out' else edge['sourceNodeId'])
+        if other is None:
+            continue
+        candidate = doc['entities'].get(other['entityId'])
+        if candidate is not None and candidate['kind'] == kind:
+            return candidate
+    return None
+
+
+def parent_service(doc, technology):
+    """
+    Returns the service a technology was observed on.
+
+    Args:
+        doc (dict): Engagement document.
+        technology (dict): Technology entity.
+
+    Returns:
+        dict: The service entity, or None when the technology was not recorded from a service.
+    """
+    return _neighbour_entity(doc, technology, 'associated-with', 'in', 'service')
+
+
+def technology_of(doc, service):
+    """
+    Returns the technology recorded for a service's product.
+
+    Args:
+        doc (dict): Engagement document.
+        service (dict): Service entity.
+
+    Returns:
+        dict: The technology entity, or None when no product was identified.
+    """
+    return _neighbour_entity(doc, service, 'associated-with', 'out', 'technology')
+
+
+def _candidate_rows(value):
+    """Splits stored candidate lines into a module path and whether the version confirmed it."""
+    confirmed = {str(item) for item in (value.get('versionConfirmed') or [])}
+    rows = []
+    for line in value.get('candidates') or []:
+        text = str(line)
+        path = text.split(' (relevance ', 1)[0].strip()
+        relevance = None
+        if ' (relevance ' in text:
+            try:
+                relevance = float(text.split(' (relevance ', 1)[1].split(')', 1)[0])
+            except ValueError:
+                relevance = None
+        rows.append({'path': path, 'relevance': relevance, 'versionConfirmed': path in confirmed})
+    return rows
+
+
+def _finding_row(finding, node_id):
+    """Renders one finding for a scan section."""
+    return {
+        'findingId': finding['id'], 'nodeId': node_id, 'title': finding['title'],
+        'severity': finding['severity'], 'validation': finding['validation'],
+        'remediationStatus': finding['remediationStatus'], 'cve': list(finding.get('cve') or []),
+        'origin': finding.get('origin'),
+    }
+
+
+def scan_details(doc, entity):
+    """
+    Groups the scan records a node's Overview shows into named sections.
+
+    Records are routed by what they describe, not by where the importer happened to attach them:
+
+    * coverage belongs to the target;
+    * the advisory lookup and ranking, and service detection, to the service;
+    * the service's NSE output, module candidates, matched advisories, version observation and
+      suggested next step to the technology observed on it.
+
+    A service with no identified product keeps the product's records itself, so nothing becomes
+    unreachable when no technology node exists.
+
+    Args:
+        doc (dict): Engagement document.
+        entity (dict): The node's domain record.
+
+    Returns:
+        dict: `coverage`, `advisory` (one lookup outcome), `advisoryNotes` (how broad a match
+            was), `detection`, `nse`, `candidates`, `findings`, `discovered` and `nextStep`,
+            each empty or None when the node has no such record.
+    """
+    kind = entity['kind']
+    detail = {
+        'coverage': None, 'advisory': [], 'advisoryNotes': [], 'detection': [], 'nse': [],
+        'candidates': [], 'findings': [], 'discovered': None, 'nextStep': None,
+    }
+    if kind not in ('asset', 'service', 'technology'):
+        return detail
+
+    service = entity if kind == 'service' else (
+        parent_service(doc, entity) if kind == 'technology' else None)
+    product_owner = technology_of(doc, service) if service is not None else None
+    # Whether this node speaks for the product observed on the service.
+    owns_product = kind == 'technology' or (kind == 'service' and product_owner is None)
+    owns_service = kind == 'service'
+
+    # Records are stored against a subject entity: the asset for coverage, the service for the
+    # lookup and detection, the technology for the rest.
+    subjects = [entity['id']]
+    if service is not None and service['id'] not in subjects:
+        subjects.append(service['id'])
+
+    observations = [item for item in doc['entities'].values()
+                    if item['kind'] == 'observation' and item.get('subjectId') in subjects]
+    observations.sort(key=lambda item: item.get('observedAt') or '')
+    # A lookup outcome can be stated twice: once by the run record's coverage row and once by the
+    # service report's own note. The Overview shows one row per outcome, not one per source.
+    lookup = None
+    notes = []
+    for item in observations:
+        obs_kind = item.get('obsKind') or ''
+        value = item.get('value') or {}
+        row = {'observedAt': item.get('observedAt'),
+               'nodeId': doc['nodeByEntity'].get(item['id'])}
+        if obs_kind == 'coverage':
+            detail['coverage'] = dict(row, summary=value.get('summary'),
+                                      portsRequested=value.get('portsRequested'),
+                                      portsOpen=list(value.get('portsOpen') or []),
+                                      osMatch=value.get('osMatch'))
+        elif obs_kind == 'coverage:service':
+            if owns_service and lookup is None:
+                lookup = {'lookup': value.get('advisoryLookup'),
+                          'reason': value.get('advisoryReason'),
+                          'ranking': value.get('ranking'),
+                          'observedAt': item.get('observedAt'),
+                          'nodeId': doc['nodeByEntity'].get(item['id'])}
+        elif obs_kind == 'service-detection':
+            if owns_service:
+                detail['detection'].append(dict(row, kind=obs_kind, title=item['title'],
+                                                value=value))
+        elif obs_kind == 'version-observation':
+            if owns_product:
+                detail['detection'].append(dict(row, kind=obs_kind, title=item['title'],
+                                                value=value))
+        elif not owns_product:
+            continue
+        elif obs_kind.startswith('nse:'):
+            detail['nse'].append(dict(row, script=obs_kind.split(':', 1)[1],
+                                      output=value.get('output') or ''))
+        elif obs_kind == 'metasploit:candidates':
+            detail['candidates'].extend(_candidate_rows(value))
+        elif obs_kind == 'metasploit:proof-of-concept':
+            detail['candidates'].append({'path': None, 'relevance': None,
+                                         'versionConfirmed': False,
+                                         'session': value.get('session')})
+        elif obs_kind == 'analysis:discoveries':
+            detail['discovered'] = value.get('text')
+        elif obs_kind == 'analysis:advise':
+            detail['nextStep'] = value.get('text')
+        elif obs_kind == 'advisory:skipped':
+            if owns_product and lookup is None:
+                lookup = {'lookup': 'skipped', 'reason': value.get('reason'),
+                          'ranking': None, 'observedAt': item.get('observedAt'),
+                          'nodeId': doc['nodeByEntity'].get(item['id'])}
+        elif obs_kind == 'advisory:match-note':
+            # The note qualifies the advisories matched to the product, so it belongs with them.
+            if owns_product:
+                notes.append({'note': value.get('note'), 'observedAt': item.get('observedAt')})
+    detail['advisory'] = [lookup] if lookup is not None else []
+    detail['advisoryNotes'] = notes
+    # Findings recorded against a service are shown on the product's node when there is one.
+    if kind == 'asset':
+        subjects = [entity['id']]
+    elif owns_product:
+        subjects = [service['id']] if service is not None else [entity['id']]
+    else:
+        subjects = []
+    findings = [item for item in doc['entities'].values()
+                if item['kind'] == 'finding' and item.get('subjectId') in subjects]
+    findings.sort(key=lambda item: (_SEVERITY_ORDER.index(item['severity'])
+                                    if item['severity'] in _SEVERITY_ORDER else len(_SEVERITY_ORDER),
+                                    item['title']))
+    detail['findings'] = [_finding_row(item, doc['nodeByEntity'].get(item['id']))
+                          for item in findings]
+    return detail
+
+
 def read_node_detail(ctx, user, engagement_id, node_id):
     """
     Reads one node with its notes, history, evidence, observations and links.
@@ -497,7 +720,8 @@ def read_node_detail(ctx, user, engagement_id, node_id):
     detail_node['entity'] = entity
     detail_node['noteCount'] = len(notes)
     detail = {'node': detail_node, 'notes': notes, 'history': history, 'evidence': evidence,
-              'observations': observations, 'linked': linked}
+              'observations': observations, 'linked': linked,
+              'scan': scan_details(doc, entity)}
     if entity['kind'] == 'asset':
         detail['scope'] = {'entry': match_scope(entity['identifier'], doc['meta']['scope']),
                            'permitted': list(doc['meta']['scope'])}
@@ -655,7 +879,7 @@ def read_view(ctx, user, engagement_id):
     return doc['views'].get(user['id']) or {
         'engagementId': engagement_id, 'userId': user['id'], 'positions': {},
         'pinnedNodeIds': [], 'collapsedNodeIds': [], 'viewport': None,
-        'direction': 'RIGHT', 'revision': 0,
+        'direction': 'RIGHT', 'revision': 0, 'layoutVersion': 0,
     }
 
 
@@ -721,6 +945,7 @@ def save_view(ctx, user, engagement_id, body):
         'viewport': viewport,
         'direction': 'RIGHT' if body.get('direction') == 'RIGHT' else 'DOWN',
         'revision': (previous['revision'] if previous else 0) + 1,
+        'layoutVersion': LAYOUT_VERSION,
     }
     doc['views'][user['id']] = view
     ctx.save()

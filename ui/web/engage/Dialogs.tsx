@@ -13,6 +13,7 @@ import { Button, Chip, cx, Dialog, ErrorBanner, Field, Loading, toast, useSubmit
 import { afterWrite, nodeById, useEngage } from "./engage-store.ts";
 import { presentNode } from "./entity-presenters.ts";
 import { useGraphDerived } from "./GraphCanvas.tsx";
+import { canvasNodes } from "./graph-model.ts";
 import { useGraphView } from "./graph-view-store.ts";
 
 const close = () => useEngage.getState().openDialog(null);
@@ -446,14 +447,15 @@ export function useLocalGraphSnapshot(): () => GraphSnapshot | null {
     if (!graph || !visibility) return null;
     const shown = graph.nodes.filter((n) => visibility.visible.has(n.id) && positions[n.id]);
     const ids = new Set(shown.map((n) => n.id));
+    const drawn = canvasNodes(graph.nodes);
     return {
       nodes: shown.map((n) => {
         const p = presentNode(n);
         return { id: n.id, kind: n.entityKind, label: n.label, sublabel: p.subtitle, severity: p.severity, x: positions[n.id].x, y: positions[n.id].y };
       }),
       edges: graph.edges.filter((e) => ids.has(e.sourceNodeId) && ids.has(e.targetNodeId)).map((e) => ({ source: e.sourceNodeId, target: e.targetNodeId, relationship: e.relationship })),
-      totalNodes: graph.nodes.length,
-      hiddenNodes: graph.nodes.length - shown.length,
+      totalNodes: drawn.length,
+      hiddenNodes: drawn.length - shown.length,
       note: "Graph view export",
     };
   };

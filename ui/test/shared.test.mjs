@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { isRelationshipAllowed, RELATIONSHIP_SCHEMA, ROLE_PERMISSIONS } from "../dist/shared/contracts.mjs";
 import { matchScope, parseIdentifier, parseScopeEntry, splitIdentifiers } from "../dist/shared/identifiers.mjs";
 import { computeSecuritySummary, summarySentences } from "../dist/shared/security-report-model.mjs";
-import { computeHierarchy, computeVisibility, DEFAULT_FILTERS, descendants, searchNodes } from "../dist/shared/graph-model.mjs";
+import { attributeOwners, canvasNodes, computeHierarchy, computeVisibility, DEFAULT_FILTERS, descendants, searchNodes } from "../dist/shared/graph-model.mjs";
 
 test("identifiers: valid addresses and hostnames are normalized", () => {
   assert.deepEqual(parseIdentifier(" 192.0.2.10 "), { ok: true, type: "ipv4", canonical: "192.0.2.10" });
@@ -57,38 +57,106 @@ const nodes = [
   node("a", "asset", "192.0.2.10", { identifier: "192.0.2.10" }),
   node("b", "asset", "192.0.2.20", { identifier: "192.0.2.20" }),
   node("s", "service", "80/TCP", { assetId: "ent_a", port: 80, transport: "tcp", product: "nginx" }),
-  node("f", "finding", "Outdated component", { assetId: "ent_a", severity: "high", validation: "potential", remediationStatus: "open", cve: ["CVE-2099-10001"], cwe: [] }),
+  node("t", "technology", "nginx 1.24.0", { assetId: "ent_a", name: "nginx", version: "1.24.0" }),
+  node("f", "finding", "Outdated component", { assetId: "ent_a", subjectId: "ent_s", severity: "high", validation: "potential", remediationStatus: "open", cve: ["CVE-2099-10001"], cwe: [] }),
   node("e", "evidence", "Banner", { title: "Banner", contentHash: "abc" }),
-  node("o", "observation", "Cert", { assetId: "ent_a", title: "Cert", obsKind: "certificate", tool: "t" }),
+  node("o", "observation", "Cert", { assetId: "ent_a", subjectId: "ent_s", title: "Cert", obsKind: "certificate", tool: "t" }),
 ];
-const edges = [edge("1", "a", "s", "exposes"), edge("2", "s", "f", "associated-with"), edge("3", "e", "f", "supports"), edge("4", "o", "s", "observed-on")];
+const edges = [edge("1", "a", "s", "exposes"), edge("2", "s", "t", "associated-with"), edge("3", "s", "f", "associated-with"), edge("4", "e", "f", "supports"), edge("5", "o", "s", "observed-on")];
 
-test("hierarchy: reversed relationships still hang below their subject; multiple roots are kept", () => {
+test("hierarchy: the canvas draws the structural spine and nothing else", () => {
   const h = computeHierarchy(nodes, edges);
-  assert.deepEqual(h.roots, ["a", "b"]);
-  assert.equal(h.parent.get("e"), "f", "evidence is laid out under the finding it supports");
-  assert.equal(h.parent.get("o"), "s", "observation is laid out under the service it was observed on");
-  assert.deepEqual(descendants(h, "a").sort(), ["e", "f", "o", "s"]);
+  assert.deepEqual(h.roots, ["a", "b"], "multiple roots are kept");
+  assert.deepEqual(descendants(h, "a").sort(), ["s", "t"], "a target exposes services, a service its product");
+  assert.equal(h.parent.has("f"), false, "a finding is an attribute of a node, not a branch");
+  assert.equal(h.parent.has("o"), false, "an observation is an attribute of a node, not a branch");
+  assert.equal(h.parent.has("e"), false, "evidence is an attribute of a node, not a branch");
   assert.notEqual(h.component.get("a"), h.component.get("b"));
   assert.equal(h.componentCount, 2);
+});
+
+test("hierarchy: an attribute record is owned by the node its Overview shows it in", () => {
+  const owners = attributeOwners(nodes, edges);
+  assert.equal(owners.get("s"), null, "a drawn node is its own owner");
+  assert.equal(owners.get("f"), "t", "a finding on a service belongs to that service's product");
+  assert.equal(owners.get("o"), "s", "an observation on a service stays with the service");
+  assert.equal(owners.get("e"), "t", "evidence follows the finding it supports, and so reaches the product");
 });
 
 test("visibility: collapsing and filtering hide nodes without removing data", () => {
   const h = computeHierarchy(nodes, edges);
   const collapsed = computeVisibility(nodes, h, ["s"], DEFAULT_FILTERS);
-  assert.equal(collapsed.hiddenChildren.get("s"), 3);
+  assert.equal(collapsed.hiddenChildren.get("s"), 1, "only the product is below the service on the canvas");
   assert.deepEqual([...collapsed.visible].sort(), ["a", "b", "s"]);
+  // Attribute records are never drawn, so a filter on their state hides nothing from the canvas.
   const filtered = computeVisibility(nodes, h, [], { ...DEFAULT_FILTERS, severities: ["low"] });
-  assert.ok(filtered.hiddenByFilter.has("f"));
-  assert.ok(filtered.visible.has("e"), "non-finding entities are unaffected by a severity filter");
-  assert.equal(nodes.length, 6, "the node list itself is untouched");
+  assert.equal(filtered.visible.size, 4, "the spine is unaffected by a finding severity filter");
+  assert.equal(nodes.length, 7, "the node list itself is untouched");
+});
+
+test("visibility: an entity kind filter narrows the canvas", () => {
+  const h = computeHierarchy(nodes, edges);
+  const onlyServices = computeVisibility(nodes, h, [], { ...DEFAULT_FILTERS, kinds: ["service"] });
+  assert.deepEqual([...onlyServices.visible].sort(), ["s"]);
+  assert.ok(onlyServices.hiddenByFilter.has("t"));
 });
 
 test("search: label, identifier, owning asset, finding title and references", () => {
   assert.deepEqual(searchNodes(nodes, "cve-2099").map((n) => n.id), ["f"]);
-  assert.deepEqual(searchNodes(nodes, "nginx").map((n) => n.id), ["s"]);
+  assert.deepEqual(searchNodes(nodes, "nginx").map((n) => n.id).sort(), ["s", "t"]);
   assert.deepEqual(searchNodes(nodes, "192.0.2.10 finding").map((n) => n.id), ["f"], "terms are combined; asset identifier matches owned entities");
   assert.deepEqual(searchNodes(nodes, "   "), []);
+});
+
+test("canvas: only the structural spine is drawn", () => {
+  assert.deepEqual(canvasNodes(nodes).map((n) => n.id).sort(), ["a", "b", "s", "t"]);
+  const h = computeHierarchy(nodes, edges);
+  assert.deepEqual(h.visualEdges.map((e) => e.id).sort(), ["1", "2"], "an edge to an attribute record is not drawn");
+});
+
+// ---------------------------------------------------------------- layout density
+// The tree is meant to read as a dense spine, so the layer gap is exact and the node box the
+// layout reserves matches what the CSS draws. A drift between the two would silently reintroduce
+// the sparse, wide-gutter look these constants exist to prevent.
+
+import { computeLayout, NODE_H, NODE_W } from "../dist/shared/graph-layout.mjs";
+
+test("layout: every layer is the same distance apart, with no extra gutter", async () => {
+  // A wide fan-out, like a target with many open ports: this is the shape where ELK adds its own
+  // padding between the first two layers, so a small graph would not expose it.
+  const wide = [node("a", "asset", "192.0.2.10", { identifier: "192.0.2.10" })];
+  const wideEdges = [];
+  for (let i = 0; i < 10; i++) {
+    wide.push(node(`s${i}`, "service", `${1000 + i}/TCP`, { assetId: "ent_a", port: 1000 + i, transport: "tcp" }));
+    wide.push(node(`t${i}`, "technology", `Product ${i}`, { assetId: "ent_a", name: `Product ${i}` }));
+    wideEdges.push(edge(`e${i}`, "a", `s${i}`, "exposes"), edge(`f${i}`, `s${i}`, `t${i}`, "associated-with"));
+  }
+  const h = computeHierarchy(wide, wideEdges);
+  const target = await computeLayout({
+    hierarchy: h, layoutIds: new Set(wide.map((n) => n.id)), positions: {}, pinned: new Set(),
+    direction: "RIGHT", affected: "all",
+  });
+  const gaps = [0, 1, 2, 3, 4].map((i) => target[`s${i}`].x - target.a.x - NODE_W);
+  assert.equal(new Set(gaps).size, 1, `every service sits in one layer, got ${gaps}`);
+  const firstGap = gaps[0];
+  const secondGap = target.t0.x - target.s0.x - NODE_W;
+  assert.equal(firstGap, secondGap, `layers must be equidistant; first ${firstGap}px, second ${secondGap}px`);
+  assert.ok(firstGap > 0 && firstGap <= 60, `layers should be close together, got ${firstGap}px`);
+});
+
+test("layout: sibling branches are tightly stacked", async () => {
+  const twoBranches = [
+    ...nodes,
+    node("s2", "service", "443/TCP", { assetId: "ent_a", port: 443, transport: "tcp" }),
+  ];
+  const branchEdges = [...edges, edge("9", "a", "s2", "exposes")];
+  const h = computeHierarchy(twoBranches, branchEdges);
+  const target = await computeLayout({
+    hierarchy: h, layoutIds: new Set(["a", "s", "t", "s2"]), positions: {}, pinned: new Set(),
+    direction: "RIGHT", affected: "all",
+  });
+  const [first, second] = ["s", "s2"].map((id) => target[id].y).sort((x, y) => x - y);
+  assert.ok(second - first - NODE_H <= 32, `siblings should be stacked tightly, gap was ${second - first - NODE_H}px`);
 });
 
 // ---------------------------------------------------------------- report model

@@ -3,9 +3,14 @@
 
 import type { Hierarchy } from "./graph-model.ts";
 
-export const NODE_W = 212;
-export const NODE_H = 72;
-const GAP = 48;
+// Node geometry is shared with the renderer: the layout reserves exactly the box the CSS draws,
+// so a change here has to be mirrored in `.eg-node` in engage.css.
+export const NODE_W = 208;
+export const NODE_H = 58;
+/** Clear space between sibling branches and between layers. Dense by design. */
+const GAP = 20;
+/** Space between the end of one layer and the start of the next. */
+const LAYER_GAP = 46;
 
 export type Direction = "DOWN" | "RIGHT";
 export type Positions = Record<string, { x: number; y: number }>;
@@ -33,18 +38,42 @@ async function layoutComponent(ids: string[], edges: Array<{ parent: string; chi
     layoutOptions: {
       "elk.algorithm": "layered",
       "elk.direction": direction,
-      "elk.spacing.nodeNode": direction === "DOWN" ? "18" : "14",
-      "elk.layered.spacing.nodeNodeBetweenLayers": direction === "DOWN" ? "64" : "84",
+      "elk.spacing.nodeNode": String(GAP),
+      "elk.layered.spacing.nodeNodeBetweenLayers": String(LAYER_GAP),
       "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
       "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
       "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
       "elk.edgeRouting": "POLYLINE",
+      // Edge labels are revealed on hover rather than laid out between layers, so ELK does not
+      // need to reserve label space; without this the first layer is padded far wider.
+      "elk.edgeLabels.placement": "CENTER",
+      "elk.spacing.edgeLabel": "0",
     },
     children: ids.map((id) => ({ id, width: NODE_W, height: NODE_H })),
     edges: edges.map((e, i) => ({ id: `e${i}`, sources: [e.parent], targets: [e.child] })),
   });
   const out: Positions = {};
   for (const child of result.children ?? []) out[child.id] = { x: Math.round(child.x ?? 0), y: Math.round(child.y ?? 0) };
+  return normalizeLayers(out, direction);
+}
+
+/**
+ * Rewrites each layer's depth coordinate to an exact multiple of the node size plus the gap.
+ *
+ * ELK treats `spacing.nodeNodeBetweenLayers` as a minimum and adds its own padding, which left
+ * the first layer ~28px wider than the second. Normalizing the depth axis keeps every layer the
+ * same distance apart, so the tree stays as dense as the constants say it is.
+ */
+function normalizeLayers(positions: Positions, direction: Direction): Positions {
+  const depth = (p: { x: number; y: number }) => (direction === "DOWN" ? p.y : p.x);
+  const levels = [...new Set(Object.values(positions).map(depth))].sort((a, b) => a - b);
+  const step = direction === "DOWN" ? NODE_H + GAP : NODE_W + LAYER_GAP;
+  const remap = new Map(levels.map((value, index) => [value, index * step]));
+  const out: Positions = {};
+  for (const [id, p] of Object.entries(positions)) {
+    const d = remap.get(depth(p))!;
+    out[id] = direction === "DOWN" ? { x: p.x, y: d } : { x: d, y: p.y };
+  }
   return out;
 }
 

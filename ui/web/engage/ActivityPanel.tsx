@@ -7,7 +7,7 @@ import { Icon } from "../icons.tsx";
 import { Button, cx, IconButton } from "../ui.tsx";
 import { useEngage } from "./engage-store.ts";
 import { useGraphDerived } from "./GraphCanvas.tsx";
-import { activeFilterCount } from "./graph-model.ts";
+import { activeFilterCount, canvasNodes } from "./graph-model.ts";
 import { useGraphView } from "./graph-view-store.ts";
 
 function ZoomControls() {
@@ -63,8 +63,9 @@ export function ActivityBar() {
   const canDraft = useApp((s) => s.permissions.includes("report.draft"));
   const role = useApp((s) => s.user?.role);
   const { visibility } = useGraphDerived();
-  const total = graph?.nodes.length ?? 0;
-  const hasAssets = !!graph?.nodes.some((n) => n.entityKind === "asset");
+  const drawn = graph ? canvasNodes(graph.nodes) : [];
+  const total = drawn.length;
+  const hasAssets = drawn.some((n) => n.entityKind === "asset");
   const filterCount = activeFilterCount(filters);
   const hiddenByCollapse = visibility?.hiddenByCollapse.size ?? 0;
 
@@ -79,7 +80,7 @@ export function ActivityBar() {
         <span className="eg-bar__dot" aria-hidden="true" />{connection === "live" ? "Live" : connection === "connecting" ? "Connecting" : connection === "reconnecting" ? "Reconnecting" : "Offline"}
       </span>
       <span className="eg-bar__count" role="status">
-        {visibility ? visibility.visible.size : 0} of {total} shown
+        {visibility ? visibility.visible.size : 0} of {total} nodes shown
         {filterCount ? ` · ${filterCount} filter${filterCount === 1 ? "" : "s"}` : ""}{hiddenByCollapse ? ` · ${hiddenByCollapse} collapsed` : ""}
         {graph ? ` · rev ${graph.revision}` : ""}
       </span>
