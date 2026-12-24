@@ -1,7 +1,7 @@
 import asyncio
 import json
 import os
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from yaml import safe_load
 from config import PROMPTS_FILE, DEFAULT_LLM_MODEL
@@ -110,7 +110,32 @@ class LLMClient:
         Raises:
             LLMRequestError: If the request fails, times out, or the body has no usable reply.
         """
-        json_data = {'model': self.model, 'messages': messages}
+        return self.complete_message(messages).get('content') or ''
+
+    def complete_message(self, messages: List[Dict[str, Any]],
+                         tools: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """
+        Sends a chat completion request and returns the whole assistant message.
+
+        The message is returned unflattened because a tool-calling turn has no `content`: the model
+        asks for a function instead, and the caller has to see `tool_calls` to run it. Flattening to
+        text here would silently turn a tool request into an empty answer.
+
+        Args:
+            messages (list): Chat messages in OpenAI 'role'/'content' form, including any prior
+                `assistant` messages carrying `tool_calls` and the `tool` messages that answered them.
+            tools (list): OpenAI function definitions, or None for a plain completion.
+
+        Returns:
+            dict: The assistant message, with `content`, `tool_calls` and `reasoning_content`.
+
+        Raises:
+            LLMRequestError: If the request fails, times out, or the body has no usable message.
+        """
+        json_data: Dict[str, Any] = {'model': self.model, 'messages': messages}
+        if tools:
+            json_data['tools'] = tools
+            json_data['tool_choice'] = 'auto'
 
         async def _request_completion():
             async with httpx.AsyncClient() as client:
@@ -121,13 +146,16 @@ class LLMClient:
                     timeout=self.request_timeout,
                 )
                 response.raise_for_status()
-                return response.json()["choices"][0]["message"]['content']
+                return response.json()["choices"][0]["message"]
 
         try:
-            return asyncio.run(_request_completion())
+            message = asyncio.run(_request_completion())
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
             # ValueError covers a non-JSON body; dict/list access errors cover a malformed reply.
             raise LLMRequestError(str(error)) from error
+        if not isinstance(message, dict):
+            raise LLMRequestError('The reply did not contain a message object.')
+        return message
 
 
 class Advisor(LLMClient):

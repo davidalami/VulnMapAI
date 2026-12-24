@@ -4,11 +4,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Entity, Evidence, GraphNode, NodeDetail, Note } from "../../shared/contracts.ts";
+import type { Entity, Evidence, GraphNode, NodeDetail, Note, ScanDetails } from "../../shared/contracts.ts";
 import { api, saveBlob, type EvidenceContent, type VerifyResult } from "../api.ts";
 import { useApp } from "../app-store.ts";
 import { formatBytes, formatDate, formatDateTime, formatRelative, plural, shortHash, titleCase } from "../format.ts";
-import { Icon, KIND_ICON } from "../icons.tsx";
+import { Icon, KIND_ICON, SEVERITY_ICON } from "../icons.tsx";
 import {
   Button, Chip, cx, DispositionChip, EmptyState, ErrorBanner, EvidenceStateChips, IconButton, Loading, RemediationChip,
   SeverityChip, Tabs, toast, useSubmit, ValidationChip, VerificationChip,
@@ -18,6 +18,7 @@ import { chatKey, useChat, type ChatTurn } from "./chat-store.ts";
 import { afterWrite, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
 import { KIND_LABEL, kindCounts, KIND_PLURAL, presentNode } from "./entity-presenters.ts";
 import { useGraphView } from "./graph-view-store.ts";
+import { isCanvasKind } from "./graph-model.ts";
 
 const TABS: Array<{ id: InspectorTab; label: string }> = [
   { id: "overview", label: "Overview" }, { id: "details", label: "Details" }, { id: "evidence", label: "Evidence" },
@@ -91,8 +92,169 @@ function Text({ value, empty = "Not recorded" }: { value: string; empty?: string
 
 // ---------------------------------------------------------------- overview / details
 
+/** One scan record, rendered as a labelled card. The record itself is immutable. */
+function ScanCard({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) {
+  return (
+    <li className="eg-scan__item">
+      <div className="kit-row kit-row-wrap">
+        <strong className="kit-grow kit-break">{title}</strong>
+        {aside}
+      </div>
+      {children}
+    </li>
+  );
+}
+
+/** Collapsible raw output, so a long NSE script does not push the rest of the tab away. */
+function ScriptOutput({ script, output }: { script: string; output: string }) {
+  return (
+    <details className="eg-scan__script">
+      <summary>
+        <span className="kit-mono">{script}</span>
+        <span className="kit-small kit-muted">{output.split("\n").length} line{output.split("\n").length === 1 ? "" : "s"}</span>
+      </summary>
+      <pre className="kit-pre kit-break" tabIndex={0} aria-label={`Output of ${script}`}>{output}</pre>
+    </details>
+  );
+}
+
+function scanRowCount(scan: ScanDetails): number {
+  return (scan.coverage ? 1 : 0) + scan.advisory.length + scan.advisoryNotes.length
+    + scan.detection.length + scan.nse.length + scan.candidates.length + scan.findings.length
+    + (scan.discovered ? 1 : 0) + (scan.nextStep ? 1 : 0);
+}
+
+/**
+ * The scan records that belong to this node, after Linked entities.
+ *
+ * These are attributes of the node, not branches of the graph: coverage is the target's, the
+ * advisory lookup and detection are the service's, and the product's findings, NSE output,
+ * module candidates and suggested next step are the technology's. Nothing here is a finding of
+ * the node itself — a matched advisory stays potential until a reviewer decides otherwise.
+ */
+function ScanSections({ detail }: { detail: NodeDetail }) {
+  const scan = detail.scan;
+  if (!scan || scanRowCount(scan) === 0) return null;
+  const open = (nodeId: string | null) => { if (nodeId) useEngage.getState().select([nodeId], { focus: true }); };
+  return (
+    <>
+      {scan.coverage ? (
+        <Section title="Scan coverage">
+          <Rows rows={[
+            ["Requested", scan.coverage.portsRequested === null ? null : `${scan.coverage.portsRequested.toLocaleString()} ports`],
+            ["Open", scan.coverage.portsOpen.length ? scan.coverage.portsOpen.join(", ") : <span className="kit-muted">None</span>],
+            ["OS match", scan.coverage.osMatch],
+            ["Observed", scan.coverage.observedAt ? formatDateTime(scan.coverage.observedAt) : null],
+          ]} />
+          {scan.coverage.summary ? <p className="kit-small kit-secondary kit-break">{scan.coverage.summary}</p> : null}
+          <p className="kit-small kit-muted">Coverage records what was probed and what answered. A port that did not answer is unknown, not closed for assessment purposes.</p>
+        </Section>
+      ) : null}
+
+      {scan.detection.length ? (
+        <Section title="Detection">
+          <ul className="eg-scan">
+            {scan.detection.map((row, i) => (
+              <ScanCard key={`${row.nodeId ?? row.title}-${i}`} title={row.title}
+                aside={row.observedAt ? <span className="kit-small kit-muted">{formatDateTime(row.observedAt)}</span> : null}>
+                <p className="kit-small kit-mono kit-break">
+                  {Object.entries(row.value).filter(([, v]) => v !== null && v !== "").map(([k, v]) => `${k}=${Array.isArray(v) ? v.join("|") : String(v)}`).join("  ")}
+                </p>
+              </ScanCard>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+
+      {scan.advisory.length ? (
+        <Section title="Advisory lookup and ranking">
+          <ul className="eg-scan">
+            {scan.advisory.map((row, i) => (
+              <ScanCard key={`${row.nodeId ?? "lookup"}-${i}`} title="Advisory lookup"
+                aside={row.observedAt ? <span className="kit-small kit-muted">{formatDateTime(row.observedAt)}</span> : null}>
+                <Rows rows={[
+                  ["Lookup", row.lookup ? titleCase(row.lookup) : null],
+                  ["Ranking", row.ranking && row.ranking !== "none" ? titleCase(row.ranking) : <span className="kit-muted">{row.ranking === "none" ? "Not ranked" : "Unknown"}</span>],
+                ]} />
+                {row.reason ? <p className="kit-small kit-secondary kit-break">{row.reason}</p> : null}
+              </ScanCard>
+            ))}
+          </ul>
+          {scan.advisoryNotes.map((note, i) => note.note ? (
+            <div key={i} className="kit-banner kit-banner--warn" role="note">
+              <Icon name="info" /><span className="kit-break">{note.note}</span>
+            </div>
+          ) : null)}
+          <p className="kit-small kit-muted">A match is version correlation. It is not proof that this asset is affected.</p>
+        </Section>
+      ) : null}
+
+      {scan.findings.length ? (
+        <Section title={`Matched advisories and CVEs (${scan.findings.length})`}>
+          <ul className="eg-scan">
+            {scan.findings.map((row) => (
+              <li key={row.findingId} className="eg-scan__item">
+                <button type="button" className="eg-scan__link" disabled={!row.nodeId} onClick={() => open(row.nodeId)}>
+                  <Icon name={SEVERITY_ICON[row.severity]} size={14} />
+                  <span className="kit-grow kit-break">{row.title}</span>
+                  <span className="eg-scan__meta">{titleCase(row.severity)} · {titleCase(row.validation)}</span>
+                </button>
+                {row.cve.length ? <p className="kit-small kit-mono kit-break">{row.cve.join(", ")}</p> : null}
+              </li>
+            ))}
+          </ul>
+          <p className="kit-small kit-muted">Each is a finding in its own right, kept under this node because it was matched to this product. Opening one shows its review, remediation and evidence.</p>
+        </Section>
+      ) : null}
+
+      {scan.candidates.length ? (
+        <Section title={`Metasploit candidates (${scan.candidates.length})`}>
+          <ul className="eg-scan">
+            {scan.candidates.map((row, i) => (
+              <ScanCard key={`${row.path ?? "poc"}-${i}`} title={row.path ?? "A module returned a session"}
+                aside={row.versionConfirmed ? <Chip tone="accent">Version-confirmed</Chip> : null}>
+                {row.relevance !== null ? <p className="kit-small kit-secondary">Relevance {row.relevance.toFixed(2)}</p> : null}
+                {row.session ? <p className="kit-small kit-break">{row.session}</p> : null}
+              </ScanCard>
+            ))}
+          </ul>
+          <p className="kit-small kit-muted">A high rank does not authorize execution. Running one is a separate, operator-initiated action.</p>
+        </Section>
+      ) : null}
+
+      {scan.nse.length ? (
+        <Section title={`NSE results (${scan.nse.length})`}>
+          <ul className="eg-scan">
+            {scan.nse.map((row, i) => (
+              <li key={`${row.script}-${i}`} className="eg-scan__item">
+                <ScriptOutput script={row.script} output={row.output} />
+              </li>
+            ))}
+          </ul>
+          <p className="kit-small kit-muted">Raw nmap script output, shown as inert text and never rendered as markup.</p>
+        </Section>
+      ) : null}
+
+      {scan.discovered ? (
+        <Section title="What the scan discovered"><Text value={scan.discovered} /></Section>
+      ) : null}
+
+      {scan.nextStep ? (
+        <Section title="Suggested next step">
+          <div className="kit-md kit-break"><Markdown remarkPlugins={[remarkGfm]}>{scan.nextStep}</Markdown></div>
+          <p className="kit-small kit-muted">A suggestion derived from the record above. It is not a finding and nothing was run to produce it.</p>
+        </Section>
+      ) : null}
+    </>
+  );
+}
+
 function OverviewTab({ detail }: { detail: NodeDetail }) {
   const e = detail.node.entity;
+  // Linked entities names the structural neighbours only. Observations and findings are attributes
+  // of this node: they appear in the sections below, not as peers in this list.
+  const linkedCanvas = detail.linked.filter((l) => isCanvasKind(l.entityKind));
+  const hiddenLinks = detail.linked.length - linkedCanvas.length;
   return (
     <>
       <Section title="Summary"><Rows rows={summaryRows(e)} /></Section>
@@ -111,10 +273,10 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
           <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Permitted assets: {detail.scope.permitted.join(", ")}</p>
         </Section>
       ) : null}
-      <Section title={`Linked entities (${detail.linked.length})`}>
-        {detail.linked.length === 0 ? <p className="kit-muted">No relationships recorded.</p> : (
+      <Section title={`Linked entities (${linkedCanvas.length})`}>
+        {linkedCanvas.length === 0 ? <p className="kit-muted">No relationships recorded.</p> : (
           <ul className="eg-linked">
-            {detail.linked.map((l) => (
+            {linkedCanvas.map((l) => (
               <li key={`${l.nodeId}-${l.relationship}-${l.direction}`}>
                 <button type="button" className="eg-linked__item" onClick={() => useEngage.getState().select([l.nodeId], { focus: true })}>
                   <Icon name={KIND_ICON[l.entityKind]} size={14} />
@@ -125,7 +287,13 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
             ))}
           </ul>
         )}
+        {hiddenLinks > 0 ? (
+          <p className="kit-small kit-muted">
+            {plural(hiddenLinks, "record")} observed here {hiddenLinks === 1 ? "is" : "are"} shown in the sections below, not as a link.
+          </p>
+        ) : null}
       </Section>
+      <ScanSections detail={detail} />
     </>
   );
 }

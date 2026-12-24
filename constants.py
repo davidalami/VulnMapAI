@@ -78,7 +78,15 @@ class EngageChatConstants:
     MAX_EVIDENCE_CHARS = 2000
     MAX_EVIDENCE_ITEMS = 6
     MAX_NEIGHBOURS = 40
-    REQUEST_TIMEOUT = 60  # seconds; a person waiting on a panel gets a prompt failure
+    REQUEST_TIMEOUT = 120  # seconds; agent turns may run several tool steps
+    MAX_AGENT_STEPS = 8
+    MAX_AGENT_LIST = 25
+    MAX_TOOL_OUTPUT_CHARS = 3500
+    HTTP_TIMEOUT_SEC = 30
+    MAX_HTTP_DOWNLOAD = 256 * 1024
+    MAX_HTTP_BODY = 4096
+    MAX_HTTP_HEADERS = 12
+    MAX_HTTP_HEADER_VALUE = 512
 
 
 class AttackModeConstants:

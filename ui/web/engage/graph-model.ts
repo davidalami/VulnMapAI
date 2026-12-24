@@ -21,8 +21,76 @@ export interface Hierarchy {
 
 const KIND_ORDER = new Map(ENTITY_KINDS.map((k, i) => [k, i]));
 
-export function computeHierarchy(nodes: GraphNode[], edges: GraphEdge[]): Hierarchy {
+/**
+ * Kinds the canvas draws. A target exposes services, a service exposes its technology and
+ * endpoints: that is the whole spine. Scan output, findings, evidence and remediation are
+ * attributes of a node, shown in its inspector, so they are not laid out as children.
+ */
+export const CANVAS_KINDS: readonly EntityKind[] = ["asset", "service", "technology", "endpoint"];
+
+export const isCanvasKind = (kind: EntityKind): boolean => CANVAS_KINDS.includes(kind);
+
+/** The nodes the graph draws. */
+export function canvasNodes(nodes: GraphNode[]): GraphNode[] {
+  return nodes.filter((n) => isCanvasKind(n.entityKind));
+}
+
+/**
+ * The canvas node each record belongs to, for records the canvas does not draw.
+ *
+ * The inspector shows a record inside the node an operator would look at for it, so the table's
+ * "Below" column has to agree. A finding on a service belongs to that service's technology; an
+ * observation belongs to the entity it was observed on. Resolution walks to the nearest drawn node.
+ */
+export function attributeOwners(nodes: GraphNode[], edges: GraphEdge[]): Map<string, string | null> {
   const byId = new Map(nodes.map((n) => [n.id, n]));
+  const drawn = new Set(canvasNodes(nodes).map((n) => n.id));
+  const neighbours = new Map<string, Array<{ other: string; relationship: string }>>();
+  for (const edge of edges) {
+    if (!byId.has(edge.sourceNodeId) || !byId.has(edge.targetNodeId)) continue;
+    for (const [self, other] of [[edge.sourceNodeId, edge.targetNodeId], [edge.targetNodeId, edge.sourceNodeId]] as const) {
+      if (!neighbours.has(self)) neighbours.set(self, []);
+      neighbours.get(self)!.push({ other, relationship: edge.relationship });
+    }
+  }
+  // The product observed on a service owns that service's findings, not its observations.
+  const productOf = new Map<string, string>();
+  for (const edge of edges) {
+    if (edge.relationship !== "associated-with") continue;
+    const source = byId.get(edge.sourceNodeId);
+    const target = byId.get(edge.targetNodeId);
+    if (source?.entityKind === "service" && target?.entityKind === "technology") productOf.set(source.id, target.id);
+  }
+  const owners = new Map<string, string | null>();
+  // A record may hang off another record (evidence on a finding), so resolution follows links
+  // until it reaches a drawn node, stopping rather than looping on a cycle.
+  const resolve = (id: string, seen: Set<string>): string | null => {
+    if (drawn.has(id)) return id;
+    if (seen.has(id)) return null;
+    seen.add(id);
+    const linked = neighbours.get(id) ?? [];
+    const node = byId.get(id);
+    const subject = linked.map((l) => byId.get(l.other)).find((n) => n && (n.entityKind === "service" || n.entityKind === "asset"));
+    // A finding recorded against a service follows the product observed on it.
+    const product = node?.entityKind === "finding" && subject ? productOf.get(subject.id) : undefined;
+    if (product) return resolve(product, seen);
+    if (subject) return resolve(subject.id, seen);
+    for (const l of linked) {
+      const found = resolve(l.other, seen);
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const node of nodes) {
+    owners.set(node.id, drawn.has(node.id) ? null : resolve(node.id, new Set()));
+  }
+  return owners;
+}
+
+export function computeHierarchy(nodes: GraphNode[], edges: GraphEdge[]): Hierarchy {
+  // The canvas draws the structural spine only, so the hierarchy is built from those nodes.
+  const drawn = canvasNodes(nodes);
+  const byId = new Map(drawn.map((n) => [n.id, n]));
   const visualEdges: VisualEdge[] = [];
   const down = new Map<string, string[]>();
   for (const edge of edges) {
@@ -60,14 +128,14 @@ export function computeHierarchy(nodes: GraphNode[], edges: GraphEdge[]): Hierar
       }
     }
   };
-  const assets = nodes.filter((n) => n.entityKind === "asset").map((n) => n.id).sort(order);
+  const assets = drawn.filter((n) => n.entityKind === "asset").map((n) => n.id).sort(order);
   for (const id of assets) if (!parent.has(id)) visit(id);
   const hasVisualParent = new Set(visualEdges.map((e) => e.child));
-  for (const id of nodes.map((n) => n.id).sort(order)) if (!parent.has(id) && !hasVisualParent.has(id)) visit(id);
-  for (const id of nodes.map((n) => n.id).sort(order)) if (!parent.has(id)) visit(id);
+  for (const id of drawn.map((n) => n.id).sort(order)) if (!parent.has(id) && !hasVisualParent.has(id)) visit(id);
+  for (const id of drawn.map((n) => n.id).sort(order)) if (!parent.has(id)) visit(id);
 
   // Components by union-find over every edge.
-  const uf = new Map<string, string>(nodes.map((n) => [n.id, n.id]));
+  const uf = new Map<string, string>(drawn.map((n) => [n.id, n.id]));
   const find = (x: string): string => {
     let r = x;
     while (uf.get(r) !== r) r = uf.get(r)!;
@@ -77,7 +145,7 @@ export function computeHierarchy(nodes: GraphNode[], edges: GraphEdge[]): Hierar
   for (const e of visualEdges) uf.set(find(e.parent), find(e.child));
   const component = new Map<string, number>();
   const index = new Map<string, number>();
-  for (const id of roots.concat(nodes.map((n) => n.id))) {
+  for (const id of roots.concat(drawn.map((n) => n.id))) {
     const r = find(id);
     if (!index.has(r)) index.set(r, index.size);
     component.set(id, index.get(r)!);
@@ -149,7 +217,7 @@ export function computeVisibility(nodes: GraphNode[], h: Hierarchy, collapsed: r
   for (const n of nodes) {
     if (hiddenByCollapse.has(n.id)) continue;
     if (!passesFilters(n, filters)) hiddenByFilter.add(n.id);
-    else visible.add(n.id);
+    else if (isCanvasKind(n.entityKind)) visible.add(n.id);
   }
   return { visible, hiddenByCollapse, hiddenByFilter, hiddenChildren };
 }

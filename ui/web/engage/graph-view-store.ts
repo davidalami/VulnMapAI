@@ -4,8 +4,9 @@
 
 import { create } from "zustand";
 import type { GraphReadModel, GraphViewState } from "../../shared/contracts.ts";
+import { LAYOUT_VERSION } from "../../shared/contracts.ts";
 import { api } from "../api.ts";
-import { computeHierarchy, descendants, type Hierarchy } from "./graph-model.ts";
+import { computeHierarchy, canvasNodes, descendants, type Hierarchy } from "./graph-model.ts";
 import { computeLayout, type Direction, type Positions } from "./graph-layout.ts";
 
 interface Snapshot { positions: Positions; pinned: string[]; collapsed: string[]; direction: Direction; label: string }
@@ -93,7 +94,8 @@ export const useGraphView = create<ViewStore>((set, get) => {
   const layoutIds = (h: Hierarchy, graph: GraphReadModel, collapsed: string[]): Set<string> => {
     const hidden = new Set<string>();
     for (const id of collapsed) for (const d of descendants(h, id)) hidden.add(d);
-    return new Set(graph.nodes.map((n) => n.id).filter((id) => !hidden.has(id)));
+    // Only the structural spine is laid out; scan records and findings live in the inspector.
+    return new Set(canvasNodes(graph.nodes).map((n) => n.id).filter((id) => !hidden.has(id)));
   };
 
   const animateTo = (target: Positions) => {
@@ -159,10 +161,15 @@ export const useGraphView = create<ViewStore>((set, get) => {
       let view: GraphViewState | null = null;
       try { view = await api.view(engagementId); } catch { /* start from an automatic layout */ }
       if (get().engagementId !== engagementId) return;
+      // Positions saved under an older layout are dropped: they would hold the previous, sparser
+      // arrangement in place and make a density change look as if it never took effect.
+      const stale = view !== null && (view.layoutVersion ?? 0) < LAYOUT_VERSION;
       set({
         loaded: true,
-        positions: view?.positions ?? {}, pinned: view?.pinnedNodeIds ?? [], collapsed: view?.collapsedNodeIds ?? [],
-        viewport: view?.viewport ?? null, direction: view?.direction ?? "RIGHT", revision: view?.revision ?? 0,
+        positions: stale ? {} : view?.positions ?? {}, pinned: stale ? [] : view?.pinnedNodeIds ?? [],
+        collapsed: view?.collapsedNodeIds ?? [],
+        viewport: stale ? null : view?.viewport ?? null,
+        direction: view?.direction ?? "RIGHT", revision: view?.revision ?? 0,
       });
       const graph = get().graph;
       if (graph) await get().reconcile(graph);

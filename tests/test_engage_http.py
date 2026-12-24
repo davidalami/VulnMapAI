@@ -324,6 +324,32 @@ def test_view_state_is_per_user_tolerant_of_bad_input_and_does_not_bump_the_revi
         == revision, 'saving a view never creates a domain revision'
 
 
+def test_a_view_saved_under_an_older_layout_is_laid_out_afresh(client):
+    """A saved layout from before a spacing change must not hold the old arrangement in place.
+
+    The positions are only per-user view state, but keeping them would make a density or
+    geometry change look as if it never took effect, with nothing on screen to explain it.
+    """
+    from engage.graph import LAYOUT_VERSION
+
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id),
+                json={'identifiers': ['192.0.2.10']})
+    node_id = _nodes(client, engagement_id)[0]['id']
+    client.put('/api/engagements/{}/view'.format(engagement_id), json={
+        'positions': {node_id: {'x': 10, 'y': 20}}, 'pinnedNodeIds': [node_id],
+        'collapsedNodeIds': [], 'viewport': None, 'direction': 'RIGHT', 'revision': 0})
+
+    saved = client.get('/api/engagements/{}/view'.format(engagement_id)).get_json()
+    assert saved['layoutVersion'] == LAYOUT_VERSION, 'a saved view records the layout it came from'
+
+    # A view written by an older build carries no version, which reads as older than any current one.
+    doc_view = saved
+    doc_view.pop('layoutVersion')
+    assert doc_view.get('layoutVersion', 0) < LAYOUT_VERSION
+
+
 # ---------------------------------------------------------------- events
 
 
@@ -479,6 +505,60 @@ def test_a_run_is_imported_into_the_graph_through_the_normal_pipeline(run_client
     assert finding['entity']['validation'] == 'potential', \
         'an advisory match is recorded as potential, never confirmed'
     assert finding['entity']['cve'] == ['CVE-2015-3306']
+
+
+def test_scan_records_are_grouped_into_the_node_that_shows_them(run_client):
+    """Coverage, the advisory lookup and the product's records each belong to one node's Overview.
+
+    They are attributes of a node, not branches of the graph: the target shows coverage, the
+    service shows the lookup and detection, and the technology shows the findings, NSE output and
+    module candidates. A service with no product keeps those itself, so nothing is unreachable.
+    """
+    _as(run_client, 'usr_operator')
+    engagement_id = _engagement(run_client, scope=('192.0.2.0/24',))
+    job = run_client.post('/api/engagements/{}/imports'.format(engagement_id),
+                          json={'runId': '20260101T000000000000Z'}).get_json()
+    run_client.post('/api/engagements/{}/imports/{}/commit'.format(engagement_id, job['id']), json={})
+    nodes = _nodes(run_client, engagement_id)
+    by_kind = {}
+    for node in nodes:
+        by_kind.setdefault(node['entityKind'], []).append(node)
+
+    def scan_of(node):
+        response = run_client.get('/api/engagements/{}/nodes/{}'.format(engagement_id, node['id']))
+        assert response.status_code == 200, response.get_data(as_text=True)
+        return response.get_json()['scan']
+
+    asset_scan = scan_of(by_kind['asset'][0])
+    assert asset_scan['coverage'] is not None, 'coverage belongs to the target'
+    assert asset_scan['coverage']['portsRequested'] == 100
+    assert asset_scan['nse'] == [] and asset_scan['findings'] == []
+
+    ftp = next(n for n in by_kind['service'] if n['entity']['port'] == 21)
+    ftp_scan = scan_of(ftp)
+    assert ftp_scan['coverage'] is None, 'coverage is not repeated on a service'
+    assert [row['lookup'] for row in ftp_scan['advisory']] == ['ran']
+    assert ftp_scan['advisory'][0]['ranking'] == 'baseten'
+    assert ftp_scan['detection'], 'service detection is shown on the service'
+    # The product has its own node, so the product's records are not repeated on the port.
+    assert ftp_scan['findings'] == [] and ftp_scan['nse'] == []
+
+    technology = next(n for n in by_kind['technology'] if 'ProFTPD' in n['label'])
+    product_scan = scan_of(technology)
+    assert [row['title'] for row in product_scan['findings']], 'matched CVEs belong to the product'
+    assert product_scan['findings'][0]['cve'] == ['CVE-2015-3306']
+    assert [row['script'] for row in product_scan['nse']] == ['banner']
+    assert product_scan['nextStep'] and 'mod_copy' in product_scan['nextStep']
+    assert product_scan['candidates'][0]['path'] == 'exploit/unix/ftp/proftpd_modcopy_exec'
+    assert product_scan['candidates'][0]['versionConfirmed'] is True
+    assert product_scan['advisory'] == [], 'the lookup is the service fact, not the product fact'
+
+    # Port 80 has no product: its own node carries the records rather than losing them.
+    http = next(n for n in by_kind['service'] if n['entity']['port'] == 80)
+    http_scan = scan_of(http)
+    assert [row['lookup'] for row in http_scan['advisory']] == ['skipped']
+    assert 'no product or version' in http_scan['advisory'][0]['reason'].lower()
+    assert http_scan['findings'] == [], 'an advisory is recorded against the service that has it'
 
 
 def test_a_reader_cannot_read_import_plans(run_client):
@@ -703,11 +783,13 @@ def test_the_chat_route_answers_from_the_record_and_commits_nothing(client, monk
 
     sent = {}
 
-    def fake_complete(self, messages):
+    def fake_message(self, messages, tools=None):
         sent['messages'] = messages
-        return 'The engagement covers 192.0.2.0/24 and this target is inside it.'
+        sent['tools'] = tools
+        return {'role': 'assistant',
+                'content': 'The engagement covers 192.0.2.0/24 and this target is inside it.'}
 
-    monkeypatch.setattr(llm.LLMClient, 'complete', fake_complete)
+    monkeypatch.setattr(llm.LLMClient, 'complete_message', fake_message)
     _as(client, 'usr_operator')
     engagement_id = _engagement(client)
     client.post('/api/engagements/{}/assets'.format(engagement_id),
@@ -724,6 +806,7 @@ def test_the_chat_route_answers_from_the_record_and_commits_nothing(client, monk
     assert body['answer'].startswith('The engagement covers')
     assert '192.0.2.0/24' in sent['messages'][0]['content']
     assert 'Is this target in scope?' in sent['messages'][-1]['content']
+    assert sent['tools'], 'the route must offer the agent its tools'
     after = client.get('/api/engagements/{}/graph'.format(engagement_id)).get_json()['revision']
     assert after == before, 'discussing a node is a read'
 

@@ -330,7 +330,12 @@ export interface GraphViewState {
   viewport: { x: number; y: number; zoom: number } | null;
   direction: "DOWN" | "RIGHT";
   revision: number;
+  /** The layout the saved positions came from. An older value means they are laid out afresh. */
+  layoutVersion?: number;
 }
+
+/** Bumped whenever the automatic layout changes shape; keep in step with `LAYOUT_VERSION`. */
+export const LAYOUT_VERSION = 2;
 
 export interface Note {
   id: string;
@@ -366,7 +371,78 @@ export interface NodeDetail {
   /** Immutable source observations behind the current summary. */
   observations: Observation[];
   linked: Array<{ nodeId: string; relationship: Relationship; direction: "out" | "in"; label: string; entityKind: EntityKind }>;
+  /** Scan records this node's Overview shows, grouped by what they describe. */
+  scan: ScanDetails;
   scope?: { entry: string | null; permitted: string[] };
+}
+
+/**
+ * Scan records routed to the node an operator looks at for them. A record is never shown twice:
+ * coverage is the target's, the advisory lookup and detection are the service's, and the
+ * service's findings, NSE output and module candidates belong to the technology observed on it.
+ */
+export interface ScanDetails {
+  coverage: ScanCoverage | null;
+  /** One lookup outcome: the run record and the service report can state it twice. */
+  advisory: ScanAdvisoryLookup[];
+  /** How broad a matched advisory set is, when the CPE carried no version. */
+  advisoryNotes: Array<{ note: string | null; observedAt: string | null }>;
+  detection: ScanDetection[];
+  nse: ScanScript[];
+  candidates: ScanCandidate[];
+  findings: ScanFinding[];
+  discovered: string | null;
+  nextStep: string | null;
+}
+
+export interface ScanCoverage {
+  summary: string | null;
+  portsRequested: number | null;
+  portsOpen: string[];
+  osMatch: string | null;
+  observedAt: string | null;
+  nodeId: string | null;
+}
+
+export interface ScanAdvisoryLookup {
+  lookup: string | null;
+  reason: string | null;
+  ranking: string | null;
+  observedAt: string | null;
+  nodeId: string | null;
+}
+
+export interface ScanDetection {
+  kind: string;
+  title: string;
+  value: Record<string, string | number | boolean | null | string[]>;
+  observedAt: string | null;
+  nodeId: string | null;
+}
+
+export interface ScanScript {
+  script: string;
+  output: string;
+  observedAt: string | null;
+  nodeId: string | null;
+}
+
+export interface ScanCandidate {
+  path: string | null;
+  relevance: number | null;
+  versionConfirmed: boolean;
+  session?: string | null;
+}
+
+export interface ScanFinding {
+  findingId: string;
+  nodeId: string | null;
+  title: string;
+  severity: Severity;
+  validation: ValidationState;
+  remediationStatus: RemediationState;
+  cve: string[];
+  origin: string | null;
 }
 
 // ---------------------------------------------------------------- imports
