@@ -708,6 +708,7 @@ function Discovery({ nodeId }: { nodeId: string }) {
       const started = await api.startDiscovery(engagementId, {
         operationId: operation?.id ?? "nmap-service-discovery", nodeId, topPorts: parsedPorts, udp, ipv6,
       });
+      useEngage.getState().upsertDiscovery(started);
       setJob(started);
       toast.ok("Discovery started");
     });
@@ -718,6 +719,7 @@ function Discovery({ nodeId }: { nodeId: string }) {
     if (!job || job.status !== "running") return;
     const t = setInterval(() => {
       api.discovery(engagementId, job.id).then((next) => {
+        useEngage.getState().upsertDiscovery(next);
         setJob(next);
         if (next.status === "complete") void afterWrite();
       }, () => { /* the next poll retries */ });
