@@ -848,6 +848,25 @@ class NetworkScanner:
         Returns:
             dict: The same discovery, with follow-up script output merged when checks ran.
         """
+        from recon.nmap_identity import refine_service_identity
+
+        script = result.get('script')
+        evidence = ''
+        if isinstance(script, dict):
+            evidence = '\n'.join(str(value) for value in script.values())
+        name, product, version = refine_service_identity(
+            result.get('name') or '',
+            result.get('product'),
+            result.get('version'),
+            evidence,
+        )
+        if name != (result.get('name') or '') or product != result.get('product'):
+            result = dict(result)
+            result['name'] = name
+            if product:
+                result['product'] = product
+            if version:
+                result['version'] = version
         service = result.get('name') or ''
         host = result.get('host')
         port = result.get('port')

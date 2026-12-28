@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from engage.contracts import SEVERITIES
 from engage.core import to_iso
 from engage.importers.xml import XmlError, child_of, children_of, parse_xml
+from recon.nmap_identity import refine_service_identity
 
 
 class ImportFormatError(Exception):
@@ -26,6 +27,19 @@ def _clip(value, limit):
     if value is None:
         return None
     return str(value)[:limit]
+
+
+def _nmap_port_evidence(service_attrs, script_nodes):
+    """Joins ``servicefp`` and NSE output for identity refinement."""
+    parts = []
+    fingerprint = service_attrs.get('servicefp')
+    if fingerprint:
+        parts.append(fingerprint)
+    for script in script_nodes:
+        output = script.attrs.get('output')
+        if output:
+            parts.append(output)
+    return '\n'.join(parts)
 
 
 def _port(value):
@@ -343,19 +357,26 @@ def _parse_nmap(text, now):
                     conf = 0
                 confidence = 'high' if conf >= 8 else 'medium' if conf >= 5 else 'low'
             service_attrs = service.attrs if service is not None else {}
+            script_nodes = children_of(port_node, 'script')
+            service_name, service_product, service_version = refine_service_identity(
+                service_attrs.get('name') or '',
+                service_attrs.get('product'),
+                service_attrs.get('version'),
+                _nmap_port_evidence(service_attrs, script_nodes),
+            )
             out['records'].append({
                 'type': 'service', 'asset': asset, 'observedAt': observed_at, 'port': number,
-                'transport': transport, 'name': _clip(service_attrs.get('name'), 80),
-                'product': _clip(service_attrs.get('product'), 120),
-                'version': _clip(service_attrs.get('version'), 80), 'confidence': confidence,
+                'transport': transport, 'name': _clip(service_name, 80),
+                'product': _clip(service_product, 120),
+                'version': _clip(service_version, 80), 'confidence': confidence,
             })
-            if service_attrs.get('product'):
+            if service_product:
                 out['records'].append({
                     'type': 'technology', 'asset': asset, 'observedAt': observed_at, 'port': number,
-                    'transport': transport, 'name': _clip(service_attrs['product'], 120),
-                    'version': _clip(service_attrs.get('version'), 80), 'confidence': confidence,
+                    'transport': transport, 'name': _clip(service_product, 120),
+                    'version': _clip(service_version, 80), 'confidence': confidence,
                 })
-            for script in children_of(port_node, 'script'):
+            for script in script_nodes:
                 if not script.attrs.get('id'):
                     continue
                 out['records'].append({
