@@ -48,10 +48,22 @@ FIXTURE = {
 }
 
 
-class RecordingClient:
-    """A stand-in for `LLMClient` that records the messages and answers with fixed text."""
+class TextClient:
+    """
+    Base for a stand-in model that answers in plain text.
+
+    The loop calls `complete_message` because a tool-calling turn has no text content. A test double
+    only needs to say something, so it is wrapped here rather than in the loop.
+    """
 
     model = 'test-model'
+
+    def complete_message(self, messages, tools=None):
+        return {'role': 'assistant', 'content': self.complete(messages)}
+
+
+class RecordingClient(TextClient):
+    """A stand-in for `LLMClient` that records the messages and answers with fixed text."""
 
     def __init__(self, answer='The record shows nginx 1.24.0 on port 80.'):
         self.answer = answer
@@ -310,9 +322,7 @@ def test_malformed_turns_are_refused_without_calling_the_model(store, turns):
     ctx, engagement_id = store
     node_id = _node(ctx, engagement_id, 'finding', 'Web server version')
 
-    class Explode:
-        model = 'test-model'
-
+    class Explode(TextClient):
         def complete(self, messages):
             raise AssertionError('the model must not be called for a malformed thread')
 
@@ -328,9 +338,7 @@ def test_an_empty_question_is_refused_without_calling_the_model(store):
     ctx, engagement_id = store
     node_id = _node(ctx, engagement_id, 'finding')
 
-    class Explode:
-        model = 'test-model'
-
+    class Explode(TextClient):
         def complete(self, messages):
             raise AssertionError('the model must not be called for an empty question')
 
@@ -384,9 +392,7 @@ def test_a_model_failure_is_reported_as_a_bad_gateway(store):
     ctx, engagement_id = store
     node_id = _node(ctx, engagement_id, 'finding')
 
-    class Failing:
-        model = 'test-model'
-
+    class Failing(TextClient):
         def complete(self, messages):
             raise LLMRequestError('connection refused')
 
@@ -406,7 +412,7 @@ def test_an_empty_reply_is_reported_rather_than_shown(store):
 
 
 def test_discussing_a_node_changes_nothing(store):
-    """A chat is a read: no entity, node, edge, finding or revision may change."""
+    """A plain-text reply without tools does not change the graph."""
     ctx, engagement_id = store
     doc = ctx.db['engagements'][engagement_id]
     before = {
@@ -433,6 +439,9 @@ def test_the_capabilities_describe_chat_without_an_argument_list(monkeypatch):
     assert capabilities['chat']['id'] == 'engage-chat'
     assert capabilities['chat']['available'] is True
     assert capabilities['chat']['requires'] == ['graph.read']
+    assert capabilities['chat'].get('agentic') is True
+    assert 'find_nodes' in capabilities['chat'].get('tools', [])
+    assert 'http_request' in capabilities['chat'].get('tools', [])
     assert 'configurable' not in capabilities['chat']
     assert capabilities['chatUnavailableReason'] == ''
 

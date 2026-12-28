@@ -1,19 +1,13 @@
 """Discuss one node with the configured model, grounded in the engagement's committed record.
 
-The chat tab answers questions about the node the operator has open: what was observed, what a
-finding claims, what a module run reported, what the rest of the engagement already shows. It is
-a reading aid, not an actor:
+The chat tab answers questions about the node the operator has open and may run closed-vocabulary
+tools on the operator's behalf: read the graph, curl an in-scope URL, run an allowlisted nmap
+script, start approved discovery, or launch one indexed Metasploit module when the role permits.
 
-* the context is assembled here from the committed document, never from the request body, so the
-  model only ever sees records this server holds;
-* nothing the model says is parsed back into an action. There is no route, module path or target
-  it can name that changes anything — a module still runs only when the operator names it;
-* evidence text is included only when the acting role may read that representation, so a
-  restricted original is not leaked into a prompt;
-* an advisory match is described as an attributed reference, never as confirmation, because that
-  is what it is.
-
-The model's reply is returned as text and rendered as Markdown, the same way a note is.
+* the seed context is assembled here from the committed document, never from the request body;
+* tool calls are parsed from JSON replies and executed here — not as shell, not as free-form nmap;
+* evidence text in read tools follows the same access rules as the UI;
+* network tools re-check permitted assets at execution time.
 """
 
 from __future__ import annotations
@@ -43,6 +37,8 @@ def chat_capabilities():
     Returns:
         dict: `chat` (availability and the model that would answer) and the reason it may be off.
     """
+    from engage.agent_policy import SUPPORTED_TOOLS
+
     configured = bool(os.getenv('LLM_URL') and os.getenv('LLM_KEY'))
     return {
         'chat': {
@@ -50,6 +46,8 @@ def chat_capabilities():
             'available': configured,
             'model': (os.getenv('LLM_MODEL') or DEFAULT_LLM_MODEL) if configured else '',
             'requires': ['graph.read'],
+            'agentic': True,
+            'tools': sorted(SUPPORTED_TOOLS),
         },
         'chatUnavailableReason': '' if configured else EngageChatConstants.NOT_CONFIGURED,
     }
@@ -346,7 +344,7 @@ def _turns(body):
     return turns
 
 
-def ask_about_node(ctx, user, engagement_id, node_id, body, client=None):
+def ask_about_node(ctx, user, engagement_id, node_id, body, client=None, injectables=None):
     """
     Answers one question about a node from the engagement's committed record.
 
@@ -357,9 +355,10 @@ def ask_about_node(ctx, user, engagement_id, node_id, body, client=None):
         node_id (str): The node the operator has open.
         body (dict): `question`, plus the prior `turns` the client is showing.
         client (LLMClient): Injected by tests.
+        injectables (AgentInjectables): Optional runners for network tools in tests.
 
     Returns:
-        dict: `answer`, the `model` that answered, and the `context` labels that were used.
+        dict: `answer`, the `model` that answered, `context` labels, and `trace` tool steps.
 
     Raises:
         ApiError: 403 without `graph.read`, 404 for an unknown node, 422 for a refused question,
@@ -379,7 +378,8 @@ def ask_about_node(ctx, user, engagement_id, node_id, body, client=None):
     turns = _turns(body)
     context, labels = build_node_context(doc, user, node_id)
 
-    from advising.llm import LLMClient, LLMConfigurationError, LLMRequestError, load_prompts
+    from advising.llm import LLMClient, LLMConfigurationError, LLMRequestError
+    from engage.agent_loop import run_agent_turn
 
     if client is None:
         try:
@@ -390,22 +390,18 @@ def ask_about_node(ctx, user, engagement_id, node_id, body, client=None):
             print('[engage] chat is not configured: {}'.format(error))
             raise ApiError(503, 'llm_unconfigured', EngageChatConstants.NOT_CONFIGURED)
 
-    prompts = load_prompts('discuss_node_prompt')
-    messages = [{'role': 'system',
-                 'content': '{}\n\n{}'.format(prompts['system'].rstrip(),
-                                              prompts['context'].strip().format(
-                                                  node_context=context))}]
-    for turn in turns:
-        messages.append({'role': 'user', 'content': turn['question']})
-        messages.append({'role': 'assistant', 'content': turn['answer']})
-    messages.append({'role': 'user', 'content': prompts['user'].strip().format(question=question)})
-
     try:
-        answer = client.complete(messages)
+        result = run_agent_turn(ctx, user, engagement_id, node_id, question, turns, client,
+                                context, labels, injectables=injectables)
     except LLMRequestError as error:
         print('[engage] chat request failed: {!r}'.format(error))
         raise ApiError(502, 'llm_failed', EngageChatConstants.LLM_FAILED)
-    answer = (answer or '').strip()
+    answer = (result.get('answer') or '').strip()
     if not answer:
         raise ApiError(502, 'llm_failed', EngageChatConstants.EMPTY_REPLY)
-    return {'answer': answer, 'model': client.model, 'context': labels}
+    return {
+        'answer': answer,
+        'model': result.get('model') or client.model,
+        'context': result.get('context') or labels,
+        'trace': result.get('trace') or [],
+    }

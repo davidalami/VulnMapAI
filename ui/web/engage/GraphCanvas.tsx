@@ -13,7 +13,7 @@ import { presentNode } from "./entity-presenters.ts";
 import { useEngage } from "./engage-store.ts";
 import { GraphNodeComponent, type EngageNode } from "./GraphNode.tsx";
 import { NODE_H, NODE_W } from "./graph-layout.ts";
-import { computeVisibility, searchNodes, type Visibility } from "./graph-model.ts";
+import { computeVisibility, searchNodes, canvasNodes, type Visibility } from "./graph-model.ts";
 import { useGraphView } from "./graph-view-store.ts";
 
 const nodeTypes = { entity: GraphNodeComponent };
@@ -68,7 +68,7 @@ export function GraphCanvas() {
     const collapsedSet = new Set(collapsed);
     const selected = new Set(selection);
     const out: EngageNode[] = [];
-    for (const node of graph.nodes) {
+    for (const node of canvasNodes(graph.nodes)) {
       const position = positions[node.id];
       if (!visibility.visible.has(node.id) || !position) continue;
       const present = presentNode(node);
@@ -109,11 +109,13 @@ export function GraphCanvas() {
         id: ve.id,
         source: ve.parent,
         target: ve.child,
-        type: "smoothstep",
+        type: "straight",
         label: rule.label,
         // The arrow always points in the semantic direction, even when the layout reads the other way.
         ...(rule.hierarchy === "reverse" ? { markerStart: marker } : { markerEnd: marker }),
         className: cx("eg-edge", `eg-edge--${ve.edge.relationship}`, dim && "is-dim"),
+        // A thin line is hard to point at, and pointing at it reveals the relationship label.
+        interactionWidth: 18,
         selectable: false,
         focusable: false,
         ariaLabel: `${ve.edge.relationship}`,
@@ -201,7 +203,7 @@ export function GraphCanvas() {
   };
 
   if (!graph) return null;
-  if (graph.nodes.length === 0) {
+  if (canvasNodes(graph.nodes).length === 0) {
     return (
       <div className="eg-canvas eg-canvas--empty">
         <EmptyState icon="server" title="No targets yet" action={

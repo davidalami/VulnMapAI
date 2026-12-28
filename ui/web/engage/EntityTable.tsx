@@ -8,7 +8,7 @@ import { Button, RemediationChip, SeverityChip, ValidationChip, EvidenceStateChi
 import { useEngage } from "./engage-store.ts";
 import { KIND_LABEL, presentNode } from "./entity-presenters.ts";
 import { useGraphDerived } from "./GraphCanvas.tsx";
-import { useGraphView } from "./graph-view-store.ts";
+import { attributeOwners } from "./graph-model.ts";
 
 const PAGE = 100;
 
@@ -26,20 +26,22 @@ export function EntityTable() {
   const graph = useEngage((s) => s.graph);
   const selection = useEngage((s) => s.selection);
   const search = useEngage((s) => s.search);
-  const hierarchy = useGraphView((s) => s.hierarchy);
   const { visibility, matches } = useGraphDerived();
   const [page, setPage] = useState(0);
+  const owners = useMemo(() => (graph ? attributeOwners(graph.nodes, graph.edges) : new Map<string, string | null>()), [graph]);
 
   const rows = useMemo(() => {
     if (!graph) return [];
     const kindIndex = new Map(ENTITY_KINDS.map((k, i) => [k, i]));
+    // Scan records and findings are attributes of a node, not separate branches, but the table is
+    // the complete list, so it still lists them — under the node whose Overview shows them.
     return graph.nodes
-      // The table ignores collapse (it is a complete list) but honours filters and search.
       .filter((n) => !visibility?.hiddenByFilter.has(n.id) && (!matches || matches.has(n.id)))
-      .sort((a, b) => kindIndex.get(a.entityKind)! - kindIndex.get(b.entityKind)!
+      .sort((a, b) => (owners.get(a.id) ?? a.id).localeCompare(owners.get(b.id) ?? b.id)
+        || kindIndex.get(a.entityKind)! - kindIndex.get(b.entityKind)!
         || (a.entity.kind === "finding" && b.entity.kind === "finding" ? SEVERITIES.indexOf(a.entity.severity) - SEVERITIES.indexOf(b.entity.severity) : 0)
         || a.label.localeCompare(b.label, undefined, { numeric: true }));
-  }, [graph, visibility, matches]);
+  }, [graph, visibility, matches, owners]);
 
   if (!graph) return null;
   const labels = new Map(graph.nodes.map((n) => [n.id, n.label]));
@@ -63,7 +65,7 @@ export function EntityTable() {
           <tbody>
             {shown.map((n) => {
               const p = presentNode(n);
-              const parentId = hierarchy?.parent.get(n.id) ?? null;
+              const parentId = owners.get(n.id) ?? null;
               const selected = selection.includes(n.id);
               return (
                 <tr key={n.id} aria-selected={selected}>

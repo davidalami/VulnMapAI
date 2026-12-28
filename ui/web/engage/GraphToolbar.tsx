@@ -9,7 +9,7 @@ import { Button, CheckGroup, cx, IconButton, RemediationChip, SeverityChip, Vali
 import { useEngage } from "./engage-store.ts";
 import { KIND_LABEL, KIND_PLURAL } from "./entity-presenters.ts";
 import { useGraphDerived } from "./GraphCanvas.tsx";
-import { activeFilterCount, DEFAULT_FILTERS, searchNodes } from "./graph-model.ts";
+import { activeFilterCount, attributeOwners, CANVAS_KINDS, canvasNodes, DEFAULT_FILTERS, isCanvasKind, searchNodes } from "./graph-model.ts";
 import { useGraphView } from "./graph-view-store.ts";
 
 function RailButton({ icon, label, badge, ...rest }: { icon: Parameters<typeof IconButton>[0]["icon"]; label: string; badge?: number } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
@@ -24,14 +24,21 @@ function RailButton({ icon, label, badge, ...rest }: { icon: Parameters<typeof I
 /** Reveal a node that is hidden below collapsed ancestors, then select and centre it. */
 export function revealAndSelect(node: GraphNode) {
   const view = useGraphView.getState();
+  const graph = useEngage.getState().graph;
+  // A record the canvas does not draw (a finding, an observation) is shown in the inspector, and
+  // the canvas centres on the node whose Overview carries it, so the view does not jump nowhere.
+  const drawn = isCanvasKind(node.entityKind);
+  const target = drawn || !graph ? node.id : attributeOwners(graph.nodes, graph.edges).get(node.id) ?? node.id;
   const h = view.hierarchy;
   if (h) {
     const ancestors = new Set<string>();
-    for (let p = h.parent.get(node.id); p; p = h.parent.get(p)) ancestors.add(p);
+    for (let p = h.parent.get(target); p; p = h.parent.get(p)) ancestors.add(p);
     const stillCollapsed = view.collapsed.filter((id) => !ancestors.has(id));
     if (stillCollapsed.length !== view.collapsed.length) view.setCollapsed(stillCollapsed, "Expand to search result");
   }
   useEngage.getState().select([node.id], { focus: true });
+  // The selected record is not on the canvas, so centre its owner instead of the missing node.
+  if (!drawn && target !== node.id) useEngage.getState().focusNodes([target]);
 }
 
 function SearchPanel() {
@@ -42,6 +49,8 @@ function SearchPanel() {
   useEffect(() => { input.current?.focus(); }, []);
   const results = useMemo(() => (graph ? searchNodes(graph.nodes, search) : []), [graph, search]);
   const assets = useMemo(() => new Map((graph?.nodes ?? []).filter((n) => n.entity.kind === "asset").map((n) => [n.entityId, n.label])), [graph]);
+  const owners = useMemo(() => (graph ? attributeOwners(graph.nodes, graph.edges) : new Map<string, string | null>()), [graph]);
+  const labels = useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n.label])), [graph]);
   return (
     <div className="eg-panel kit-panel" role="search" aria-label="Search the graph">
       <div className="eg-panel__head"><h3>Search</h3><IconButton icon="x" label="Close search" onClick={() => useEngage.getState().setPanel(null)} /></div>
@@ -52,19 +61,25 @@ function SearchPanel() {
           onKeyDown={(e) => { if (e.key === "Enter" && results[0]) revealAndSelect(results[0]); }}
         />
         <p className="kit-small kit-muted" role="status" style={{ margin: "8px 0" }}>
-          {search.trim() ? `${results.length} match${results.length === 1 ? "" : "es"} — highlighted on the graph` : "Matches are highlighted; everything else is dimmed."}
+          {search.trim() ? `${results.length} match${results.length === 1 ? "" : "es"} — selected in the inspector` : "Matches are highlighted; everything else is dimmed."}
         </p>
         <ul className="eg-results">
           {results.slice(0, 60).map((n) => {
             const assetId = "assetId" in n.entity ? n.entity.assetId : null;
+            const assetLabel = assetId ? assets.get(assetId) ?? null : null;
             const hidden = visibility?.hiddenByFilter.has(n.id) ? "hidden by filters" : visibility?.hiddenByCollapse.has(n.id) ? "in a collapsed branch" : null;
+            const owner = isCanvasKind(n.entityKind) ? null : owners.get(n.id) ?? null;
+            const ownerLabel = owner ? labels.get(owner) ?? null : null;
+            // An attribute record is not a peer of its owner: say where its section is shown.
+            const where = ownerLabel ? (ownerLabel === assetLabel ? `on ${ownerLabel}` : `in the Overview of ${ownerLabel}`)
+              : assetLabel ? `on ${assetLabel}` : null;
             return (
               <li key={n.id}>
                 <button type="button" className="eg-result" onClick={() => revealAndSelect(n)}>
                   <Icon name={KIND_ICON[n.entityKind]} size={15} />
                   <span className="kit-grow">
                     <span className="eg-result__label">{n.label}</span>
-                    <span className="eg-result__meta">{KIND_LABEL[n.entityKind]}{assetId && assets.get(assetId) ? ` · ${assets.get(assetId)}` : ""}{hidden ? ` · ${hidden}` : ""}</span>
+                    <span className="eg-result__meta">{KIND_LABEL[n.entityKind]}{where ? ` · ${where}` : ""}{hidden ? ` · ${hidden}` : ""}</span>
                   </span>
                 </button>
               </li>
@@ -82,18 +97,23 @@ function FilterPanel() {
   const filters = useEngage((s) => s.filters);
   const { visibility } = useGraphDerived();
   const set = useEngage.getState().setFilters;
-  const total = graph?.nodes.length ?? 0;
+  const drawn = graph ? canvasNodes(graph.nodes) : [];
+  const total = drawn.length;
+  // Only the kinds the canvas draws can be filtered; a finding's state is shown on its own node.
+  const kinds = useMemo(() => CANVAS_KINDS.filter((k) => drawn.some((n) => n.entityKind === k)), [drawn]);
+  const shownKinds = kinds.length ? kinds : CANVAS_KINDS;
   return (
     <div className="eg-panel kit-panel" role="region" aria-label="Filter the graph">
       <div className="eg-panel__head"><h3>Filter</h3><IconButton icon="x" label="Close filters" onClick={() => useEngage.getState().setPanel(null)} /></div>
       <div className="eg-panel__body kit-stack">
         <p className="kit-small kit-secondary" role="status">
-          Showing <strong>{visibility?.visible.size ?? 0}</strong> of {total} entities.
+          Showing <strong>{visibility?.visible.size ?? 0}</strong> of {total} nodes.
           {visibility && visibility.hiddenByFilter.size > 0 ? ` ${visibility.hiddenByFilter.size} hidden by filters.` : ""}
           {" "}Filters change what is drawn, never the assessment data or a report&apos;s scope.
         </p>
-        <CheckGroup legend="Entity kind" options={ENTITY_KINDS} value={filters.kinds} onChange={(kinds) => set({ ...filters, kinds })}
+        <CheckGroup legend="Entity kind" options={shownKinds} value={filters.kinds} onChange={(next) => set({ ...filters, kinds: next })}
           render={(k: EntityKind) => <span className="kit-row" style={{ gap: 4 }}><Icon name={KIND_ICON[k]} size={13} />{KIND_PLURAL[k]}</span>} />
+        <p className="kit-small kit-muted">Finding state filters narrow the table view; findings are shown inside the node they were matched to.</p>
         <CheckGroup legend="Finding severity" options={SEVERITIES} value={filters.severities} onChange={(severities) => set({ ...filters, severities })}
           render={(s) => <span className="kit-row" style={{ gap: 4 }}><Icon name={SEVERITY_ICON[s]} size={13} />{titleCase(s)}</span>} />
         <CheckGroup legend="Finding validation" options={VALIDATION_STATES} value={filters.validation} onChange={(validation) => set({ ...filters, validation })} />
@@ -150,8 +170,9 @@ function LegendPanel() {
       <div className="eg-panel__head"><h3>Legend</h3><IconButton icon="x" label="Close legend" onClick={() => useEngage.getState().setPanel(null)} /></div>
       <div className="eg-panel__body kit-stack">
         <div>
-          <h4>Entities</h4>
-          <ul className="eg-legend">{ENTITY_KINDS.map((k) => <li key={k}><Icon name={KIND_ICON[k]} size={15} />{KIND_LABEL[k]}</li>)}</ul>
+          <h4>Nodes</h4>
+          <ul className="eg-legend">{CANVAS_KINDS.map((k) => <li key={k}><Icon name={KIND_ICON[k]} size={15} />{KIND_LABEL[k]}</li>)}</ul>
+          <p className="kit-small kit-muted" style={{ marginTop: 6 }}>A target exposes services, and a service exposes the technology and endpoints found on it. Scan output, findings, evidence and remediation are attributes of a node: they are shown in its Overview, not drawn as branches.</p>
         </div>
         <div>
           <h4>Finding severity</h4>
@@ -166,7 +187,7 @@ function LegendPanel() {
         <div>
           <h4>Relationships</h4>
           <ul className="eg-legend">
-            <li><span className="eg-legend__edge" />Arrow points in the direction of the labelled relationship</li>
+            <li><span className="eg-legend__edge" />Arrow points in the direction of the relationship. Point at an edge to see its name.</li>
             <li><span className="eg-legend__edge eg-legend__edge--contradicts" />Contradicting evidence (dashed)</li>
             <li><Icon name="pin" size={15} />Pinned position</li>
             <li><span className="eg-legend__count">+3</span>Collapsed branch with hidden entities</li>

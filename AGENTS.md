@@ -60,16 +60,42 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
 - `engage/run_adapter.py` maps a run onto the same normalized records the importers use, so a
   real scan is reconciled exactly like an imported artifact. Advisories become **potential**
   findings; never report one as confirmed without evidence or a reviewer decision.
+- The graph draws the structural spine only: target → service → technology/endpoint
+  (`CANVAS_KINDS` in `ui/web/engage/graph-model.ts`). Scan coverage, the advisory lookup, NSE
+  output, Metasploit candidates, matched CVEs and the suggested next step are **attributes of a
+  node**, shown in sections of its Overview tab after Linked entities, never as child nodes.
+  `engage/graph.py::scan_details` routes each record to the node an operator would look at for it:
+  coverage to the target, the lookup and detection to the service, and the service's NSE output,
+  module candidates, matched advisories and suggested next step to the technology observed on it.
+  A service with no identified product keeps those records itself, so nothing becomes unreachable.
+  Findings keep their node (and so their review, remediation and report lifecycle) but are listed
+  under the product and are not drawn on the canvas.
+- The canvas is a dense spine: straight single-segment edges (`type: "straight"`), uniform layer
+  gaps, and a node box of `NODE_W`×`NODE_H` in `ui/web/engage/graph-layout.ts` that must match
+  `.eg-node` in `engage.css`. `normalizeLayers` rewrites the depth axis because ELK treats
+  `spacing.nodeNodeBetweenLayers` as a minimum and adds its own padding. Edge labels are revealed
+  on hover, not laid out between layers, which is what keeps the gaps tight.
+- `LAYOUT_VERSION` (`engage/graph.py`, mirrored in `ui/shared/contracts.ts`) is stored on every
+  saved view. Bump it when the automatic layout changes shape: a view saved under an older version
+  is laid out afresh once, so a spacing or geometry change is not silently overridden by stale
+  positions.
 - Two workspace operations touch the network, and both are closed vocabularies rather than
  command runners: `engage/discovery.py` (an nmap discovery run) and `engage/execution.py`
  (one Metasploit module the operator names). Each re-checks the target against the
  engagement's permitted assets at the point of effect and refuses a hostname. A module run
  records evidence always, and records a finding only when a session actually opens.
 - The inspector's **Chat** tab (`engage/chat.py`, after **Notes**) answers questions about the
- selected node with the configured `LLM_URL` model. The context is assembled on the server from
- the committed document, and evidence text is included only when the acting role may read that
- representation. The reply is rendered text only: nothing parses it back into an action, so chat
- is a read, not a third network operation.
+ selected node with the configured `LLM_URL` model, and can act through a closed tool catalog
+ (`engage/agent_tools.py`, `engage/agent_loop.py`). The model is given **native OpenAI function
+ definitions** and the loop feeds each result back as a `tool` message; prose is never parsed for a
+ command. Tools are read (`find_nodes`, `read_node`, `read_evidence`, `list_findings`,
+ `read_history`, `engagement_summary`, `list_modules`, `lookup_advisories`) and network
+ (`http_request` via curl, `nmap_script` over `ScannerConstants.FOLLOWUP_CHECKS`, `nmap_discover`,
+ `msf_run_module`). `engage/agent_policy.py` maps each tool to a permission, and every network tool
+ re-checks the target against the engagement's permitted assets at execution time. There is still no
+ shell route and no free-form command, flag or module-option string.
+- `advising/llm.py::LLMClient.complete_message` returns the whole assistant message so `tool_calls`
+  survive; `complete` is the text-only wrapper the scan path uses.
 - There is no command or shell route, and none may be added. A request to run an arbitrary
  command or scan an arbitrary target is a product decision to raise, not a route to bolt on.
 - The client source is `ui/`. Rebuild it with `cd ui && npm run build` after any change there.

@@ -44,6 +44,12 @@
 .eg-canvas .react-flow__handle { width: 1px; height: 1px; min-width: 0; min-height: 0; border: 0; background: transparent; opacity: 0; pointer-events: none; }
 .eg-canvas .react-flow__edge-text { font-size: 10.5px; fill: var(--kit-text-muted); }
 .eg-canvas .react-flow__edge-textbg { fill: var(--kit-page); }
+/* A dense tree cannot show a label on every edge: at this spacing they overlap the nodes they
+   connect. The relationship is implied by the pair of entity kinds and named in the legend, so
+   the label appears when the operator points at the edge, and is always in the aria-label. */
+.eg-canvas .react-flow__edge .react-flow__edge-textwrapper { opacity: 0; transition: opacity var(--kit-motion); }
+.eg-canvas .react-flow__edge:hover .react-flow__edge-textwrapper,
+.eg-canvas .react-flow__edge:focus-within .react-flow__edge-textwrapper { opacity: 1; }
 .eg-canvas .react-flow__edge.eg-edge--contradicts .react-flow__edge-path { stroke: var(--kit-danger); stroke-dasharray: 6 4; }
 .eg-canvas .react-flow__edge.is-dim { opacity: 0.25; }
 .eg-canvas .react-flow__attribution { font-size: 9px; opacity: 0.6; }
@@ -57,14 +63,14 @@
 .eg-mini--sev-low { fill: var(--kit-sev-low); }
 
 /* ---- node */
-.eg-node { position: relative; display: flex; align-items: center; gap: 10px; width: 212px; height: 72px; padding: 0 10px 0 12px; border: 1px solid var(--kit-border-strong); border-radius: 12px; background: var(--kit-surface); box-shadow: var(--kit-shadow-node); color: var(--kit-text); transition: border-color var(--kit-motion), box-shadow var(--kit-motion), opacity var(--kit-motion); }
+.eg-node { position: relative; display: flex; align-items: center; gap: 8px; width: 208px; height: 58px; padding: 0 9px 0 10px; border: 1px solid var(--kit-border-strong); border-radius: 10px; background: var(--kit-surface); box-shadow: var(--kit-shadow-node); color: var(--kit-text); transition: border-color var(--kit-motion), box-shadow var(--kit-motion), opacity var(--kit-motion); }
 .eg-node:hover { border-color: var(--kit-text-muted); }
 .eg-node.is-selected { border-color: var(--kit-accent); box-shadow: 0 0 0 2px var(--kit-accent); }
 .eg-node.is-dim { opacity: 0.32; }
 .eg-node.is-match { box-shadow: 0 0 0 2px var(--kit-sev-medium-border); }
 .eg-node.is-match.is-selected { box-shadow: 0 0 0 2px var(--kit-accent), 0 0 0 4px var(--kit-sev-medium-border); }
 .eg-node.is-collapsed { border-style: dashed; }
-.eg-node__icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 9px; background: var(--kit-surface-sunken); color: var(--kit-text-secondary); flex: none; }
+.eg-node__icon { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 8px; background: var(--kit-surface-sunken); color: var(--kit-text-secondary); flex: none; }
 .eg-node--asset { border-width: 2px; border-color: var(--kit-accent); }
 .eg-node--asset .eg-node__icon { background: var(--kit-accent); color: var(--kit-on-accent); }
 .eg-node--finding .eg-node__icon { border-radius: 50%; }
@@ -82,8 +88,8 @@
 .eg-node--sev-medium .eg-node__icon, .eg-insp__icon.eg-node--sev-medium { background: var(--kit-sev-medium-fill); color: var(--kit-sev-medium-text); }
 .eg-node--sev-low .eg-node__icon, .eg-insp__icon.eg-node--sev-low { background: var(--kit-sev-low-fill); color: var(--kit-sev-low-text); }
 .eg-insp__icon[class*="eg-node--sev-"] { border-left: 0; }
-.eg-node__body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
-.eg-node__title { font-size: 12.5px; font-weight: 700; line-height: 1.22; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; padding-right: 2px; }
+.eg-node__body { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.eg-node__title { font-size: 12px; font-weight: 700; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; padding-right: 2px; }
 .eg-node__meta { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--kit-text-xs); color: var(--kit-text-muted); line-height: 1.2; }
 .eg-node__sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eg-node__sev { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 1px 6px 1px 4px; border-radius: 8px; border: 1px solid; font-weight: 700; }
@@ -157,6 +163,19 @@
 .eg-plain { margin: 4px 0 0; padding-left: 18px; font-size: var(--kit-text-md); }
 .eg-plain li { margin: 2px 0; overflow-wrap: anywhere; }
 .eg-subform { padding: var(--kit-space-3); border: 1px solid var(--kit-border); border-radius: var(--kit-radius-control); }
+
+/* ---- scan records inside a node's Overview */
+.eg-scan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--kit-space-2); }
+.eg-scan__item { display: flex; flex-direction: column; gap: 4px; padding: var(--kit-space-2) var(--kit-space-3); border: 1px solid var(--kit-border); border-radius: var(--kit-radius-control); background: var(--kit-surface-raised); font-size: var(--kit-text-md); }
+.eg-scan__item .kit-dl { margin: 0; }
+.eg-scan__meta { flex: none; font-size: var(--kit-text-xs); color: var(--kit-text-muted); }
+.eg-scan__link { display: flex; align-items: center; gap: var(--kit-space-2); width: 100%; padding: 0; border: 0; background: transparent; color: var(--kit-text); text-align: left; font-size: var(--kit-text-md); cursor: pointer; }
+.eg-scan__link:disabled { cursor: default; }
+.eg-scan__link:not(:disabled):hover { text-decoration: underline; }
+.eg-scan__link svg { flex: none; color: var(--kit-text-secondary); }
+.eg-scan__script summary { display: flex; align-items: center; gap: var(--kit-space-2); cursor: pointer; font-size: var(--kit-text-md); }
+.eg-scan__script summary::marker { color: var(--kit-text-muted); }
+.eg-scan__script .kit-pre { max-height: 260px; margin-top: 6px; overflow: auto; }
 
 /* ---- dialogs' shared lists */
 .eg-checklist { gap: 4px; font-size: var(--kit-text-md); }
