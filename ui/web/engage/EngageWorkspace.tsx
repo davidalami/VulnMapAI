@@ -183,14 +183,21 @@ export function EngageWorkspace({ engagementId }: { engagementId: string }) {
   );
 }
 
-export function NoEngagement({ onCreate, canCreate }: { onCreate: () => void; canCreate: boolean }) {
-  const runs = useApp((s) => s.scanRuns);
-  const ready = runs.filter((r) => r.status === "completed" || r.status === "failed").length;
+export function NoEngagement({ onCreate, onAdopt, canCreate, canAdopt }: {
+  onCreate: () => void;
+  onAdopt: () => void;
+  canCreate: boolean;
+  canAdopt: boolean;
+}) {
   return (
     <div className="eg-state">
-      <EmptyState icon="graph" title="No engagement yet" action={<Button variant="primary" icon="plus" onClick={onCreate} disabledReason={canCreate ? null : "Your role is not permitted to create engagements."}>New engagement</Button>}>
-        An engagement records what is being assessed, why, by whom and when. Create one to start adding targets.
-        {ready ? ` ${ready} finished scan ${ready === 1 ? "run is" : "runs are"} available to import from the run list.` : " Run a scan, then import its results here."}
+      <EmptyState icon="graph" title="No engagement yet" action={
+        <div className="kit-row-wrap" style={{ justifyContent: "center" }}>
+          <Button variant="primary" icon="plus" onClick={onCreate} disabledReason={canCreate ? null : "Your role is not permitted to create engagements."}>New blank engagement</Button>
+          <Button icon="upload" onClick={onAdopt} disabledReason={canCreate && canAdopt ? null : canCreate ? "No finished scan run has been written yet." : "Your role is not permitted to create engagements."}>From scan run…</Button>
+        </div>
+      }>
+        A blank engagement starts with no targets. Add them on the graph, or create one from a finished VulnMapAI scan run.
       </EmptyState>
     </div>
   );

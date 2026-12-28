@@ -11,7 +11,7 @@ import pytest
 from engage.core import ApiError, Context, get_user
 from engage.evidence import add_evidence, read_evidence_content, update_evidence
 from engage.findings import assign_remediation, review_finding, update_finding, update_remediation
-from engage.graph import add_assets, add_edge, create_engagement
+from engage.graph import add_assets, add_edge, create_engagement, remove_asset
 from engage.importers.builtin import IMPORTERS
 from engage.importers.xml import XmlError, parse_xml
 from engage.ingest import run_import_sync
@@ -189,6 +189,45 @@ def test_engagement_creation_rejects_missing_or_invalid_metadata_with_field_feed
     _raises(lambda: create_engagement(ctx, _user(ctx, 'usr_operator'), {
         'name': 'Valid name', 'command': 'id'}), 422)
     _raises(lambda: create_engagement(ctx, _user(ctx, 'usr_remediation'), {}), 403)
+
+
+def test_an_engagement_may_start_with_an_empty_permitted_asset_list(store):
+    ctx, _ = store
+    engagement = create_engagement(ctx, _user(ctx, 'usr_operator'), {
+        'name': 'Blank workspace',
+        'purpose': 'Starting without any recorded permitted assets yet.',
+        'ownerId': 'usr_operator',
+        'scope': [],
+        'windowStart': '2026-01-01T00:00:00+00:00',
+        'windowEnd': '2027-01-01T00:00:00+00:00',
+    })
+    assert engagement['scope'] == []
+    doc = ctx.db['engagements'][engagement['id']]
+    assert doc['entities'] == {}
+
+
+def test_adding_a_target_records_it_as_a_permitted_asset(store):
+    ctx, engagement_id = store
+    doc_before = ctx.db['engagements'][engagement_id]
+    result = add_assets(ctx, _user(ctx, 'usr_operator'), engagement_id, {'identifiers': ['203.0.113.50']})
+    assert result['results'][0]['status'] == 'created'
+    doc = ctx.db['engagements'][engagement_id]
+    assert '203.0.113.50' in doc['meta']['scope']
+    asset = doc['entities'][doc['keys']['asset|203.0.113.50']]
+    assert asset['scopeEntry'] == '203.0.113.50'
+    assert len(doc['meta']['scope']) == len(doc_before['meta']['scope']) + 1
+
+
+def test_removing_a_target_deletes_its_subtree(store):
+    ctx, engagement_id = store
+    node_id = ctx.db['engagements'][engagement_id]['nodeByEntity'][
+        ctx.db['engagements'][engagement_id]['keys']['asset|192.0.2.10']]
+    before_entities = len(ctx.db['engagements'][engagement_id]['entities'])
+    result = remove_asset(ctx, _user(ctx, 'usr_operator'), engagement_id, node_id)
+    doc = ctx.db['engagements'][engagement_id]
+    assert result['removedNodeId'] == node_id
+    assert 'asset|192.0.2.10' not in doc['keys']
+    assert len(doc['entities']) < before_entities
 
 
 def test_valid_identifiers_become_roots_duplicates_reconcile_invalid_refused(store):

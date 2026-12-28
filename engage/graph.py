@@ -183,6 +183,94 @@ def edges_of(doc, node_id):
             if edge['sourceNodeId'] == node_id or edge['targetNodeId'] == node_id]
 
 
+def ensure_permitted_asset(tx, canonical):
+    """
+    Returns the scope entry that covers one identifier, adding it when absent.
+
+    Targets the operator adds or discovers are recorded as permitted assets so the
+    engagement scope reflects what is being assessed.
+
+    Args:
+        tx (Transaction): Open transaction.
+        canonical (str): Canonical asset identifier.
+
+    Returns:
+        str: The matching scope entry text.
+    """
+    entry = match_scope(canonical, tx.doc['meta']['scope'])
+    if entry is not None:
+        return entry
+    parsed = parse_scope_entry(canonical)
+    scope_value = parsed['canonical'] if parsed['ok'] else canonical
+    if scope_value not in tx.doc['meta']['scope']:
+        tx.doc['meta']['scope'].append(scope_value)
+        tx.doc['meta']['updatedAt'] = tx.now
+    return scope_value
+
+
+def _subtree_nodes(doc, root_node_id):
+    """
+    Collects every graph node connected to one root through any edge.
+
+    Args:
+        doc (dict): Engagement document.
+        root_node_id (str): Root node identifier.
+
+    Returns:
+        set: Node ids in the subtree.
+    """
+    seen = set()
+    queue = [root_node_id]
+    while queue:
+        node_id = queue.pop()
+        if node_id in seen or node_id not in doc['nodes']:
+            continue
+        seen.add(node_id)
+        for edge in doc['edges'].values():
+            if edge['sourceNodeId'] == node_id and edge['targetNodeId'] not in seen:
+                queue.append(edge['targetNodeId'])
+            if edge['targetNodeId'] == node_id and edge['sourceNodeId'] not in seen:
+                queue.append(edge['sourceNodeId'])
+    return seen
+
+
+def _purge_nodes(tx, node_ids):
+    """
+    Removes nodes, their entities, incident edges, notes and lookup keys.
+
+    Args:
+        tx (Transaction): Open transaction.
+        node_ids (set): Node identifiers to delete.
+
+    Returns:
+        set: Removed entity identifiers.
+    """
+    entity_ids = set()
+    for node_id in node_ids:
+        node = tx.doc['nodes'].get(node_id)
+        if node:
+            entity_ids.add(node['entityId'])
+    edge_ids = [edge_id for edge_id, edge in tx.doc['edges'].items()
+                if edge['sourceNodeId'] in node_ids or edge['targetNodeId'] in node_ids]
+    for edge_id in edge_ids:
+        edge = tx.doc['edges'].pop(edge_id)
+        key = '{}|{}|{}'.format(edge['sourceNodeId'], edge['targetNodeId'], edge['relationship'])
+        tx.doc['edgeKeys'].pop(key, None)
+    note_ids = [note_id for note_id, note in tx.doc['notes'].items() if note['nodeId'] in node_ids]
+    for note_id in note_ids:
+        tx.doc['notes'].pop(note_id)
+    for entity_id in entity_ids:
+        tx.doc['entities'].pop(entity_id, None)
+        tx.doc['nodeByEntity'].pop(entity_id, None)
+    for node_id in node_ids:
+        tx.doc['nodes'].pop(node_id, None)
+    for key, value in list(tx.doc['keys'].items()):
+        if value in entity_ids:
+            tx.doc['keys'].pop(key)
+    tx.touch()
+    return entity_ids
+
+
 def related(doc, entity_id, relationship, direction):
     """
     Lists entities linked to one entity through a relationship.
@@ -281,11 +369,11 @@ def create_engagement(ctx, user, body):
         fields['ownerId'] = 'Select an engagement owner.'
     scope = []
     raw_scope = body.get('scope')
-    if not isinstance(raw_scope, list) or len(raw_scope) == 0:
-        fields['scope'] = 'List at least one permitted asset (address, CIDR block, hostname or *.domain).'
+    if not isinstance(raw_scope, list):
+        fields['scope'] = 'Permitted assets must be a list (use an empty list when none are known yet).'
     elif len(raw_scope) > 200:
         fields['scope'] = 'At most 200 scope entries are supported.'
-    else:
+    elif len(raw_scope) > 0:
         rejected = []
         for raw in raw_scope:
             parsed = parse_scope_entry(raw)
@@ -377,7 +465,7 @@ def add_assets(ctx, user, engagement_id, body):
             if not parsed['ok']:
                 results.append({'input': text, 'status': 'rejected', 'reason': parsed['reason']})
                 continue
-            entry = match_scope(parsed['canonical'], tx.doc['meta']['scope'])
+            entry = ensure_permitted_asset(tx, parsed['canonical'])
             key = 'asset|{}'.format(parsed['canonical'])
             existing_id = tx.doc['keys'].get(key)
             if existing_id:
@@ -395,6 +483,44 @@ def add_assets(ctx, user, engagement_id, body):
             results.append({'input': text, 'status': 'created', 'identifier': parsed['canonical'],
                             'nodeId': tx.doc['nodeByEntity'][asset['id']]})
         return {'results': results}
+
+    result = commit(ctx, engagement_id, user, mutator)
+    result['revision'] = ctx.db['engagements'][engagement_id]['meta']['revision']
+    return result
+
+
+def remove_asset(ctx, user, engagement_id, node_id):
+    """
+    Removes one target and every graph record beneath it.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        engagement_id (str): Target engagement.
+        node_id (str): The asset node to remove.
+
+    Returns:
+        dict: `removedNodeId`, `removedEntityIds`, and the committed `revision`.
+
+    Raises:
+        ApiError: 403 without `asset.add`, 404, or 422 when the node is not a target.
+    """
+    doc0 = get_doc(ctx, user, engagement_id)
+    require_permission(ctx, user, doc0, 'asset.add', 'remove targets')
+    node = doc0['nodes'].get(node_id)
+    if node is None:
+        raise not_found()
+    entity = doc0['entities'].get(node['entityId'])
+    if entity is None or entity['kind'] != 'asset':
+        raise invalid('Only a target node can be removed here.', {'field': 'nodeId'})
+
+    def mutator(tx):
+        subtree = _subtree_nodes(tx.doc, node_id)
+        entity_ids = _purge_nodes(tx, subtree)
+        identifier = entity['identifier']
+        tx.log('asset.remove', 'Removed target {}'.format(identifier),
+               {'entityId': entity['id'], 'nodeId': node_id})
+        return {'removedNodeId': node_id, 'removedEntityIds': sorted(entity_ids)}
 
     result = commit(ctx, engagement_id, user, mutator)
     result['revision'] = ctx.db['engagements'][engagement_id]['meta']['revision']

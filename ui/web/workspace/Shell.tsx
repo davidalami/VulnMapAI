@@ -1,12 +1,12 @@
-// Workspace shell: top navigation, workspace modes, engagement selector, theme and the
-// mock identity switcher. Engage is the default mode.
+// Workspace shell: top navigation, engagement selector, theme and the
+// mock identity switcher. Engage is the only workspace mode exposed here.
 
 import { useEffect, useState } from "react";
 import { readEngagePrefs, useApp, type ThemePreference } from "../app-store.ts";
 import { parseRoute, type Route } from "../../shared/route.ts";
 import { formatDate, titleCase } from "../format.ts";
 import { Icon } from "../icons.tsx";
-import { Chip, cx, EmptyState, ErrorBanner, IconButton, Loading, Popover, toast, Toasts } from "../ui.tsx";
+import { Button, Chip, cx, ErrorBanner, IconButton, Loading, Popover, toast, Toasts } from "../ui.tsx";
 import { AdoptRunDialog, NewEngagementDialog } from "../engage/Dialogs.tsx";
 import { EngageWorkspace, NoEngagement } from "../engage/EngageWorkspace.tsx";
 import { ReportPage } from "../report/findings-report-page.tsx";
@@ -21,19 +21,7 @@ function useRoute(): Route {
   return route;
 }
 
-const MODES = [["engage", "Engage"], ["chat", "Chat"], ["split", "Split"], ["canvas", "Canvas"]] as const;
 const THEME_NEXT: Record<ThemePreference, ThemePreference> = { system: "light", light: "dark", dark: "system" };
-
-function ExistingMode({ mode, engagementId }: { mode: string; engagementId: string | null }) {
-  return (
-    <div className="eg-state">
-      <EmptyState icon="info" title={`${titleCase(mode)} is an existing workspace mode`}
-        action={<a className="kit-btn kit-btn--primary" href={engagementId ? `#/engage/${engagementId}` : "#/engage"}>Back to Engage</a>}>
-        Chat, Split and Canvas belong to the existing VulnMapAI workspace and are not part of this standalone Engage build. The navigation is kept so switching modes does not lose the engagement: its data and your graph layout are stored by the service.
-      </EmptyState>
-    </div>
-  );
-}
 
 export function Shell() {
   const route = useRoute();
@@ -43,7 +31,6 @@ export function Shell() {
   const [adopting, setAdopting] = useState(false);
 
   useEffect(() => { void useApp.getState().boot(); }, []);
-  // Follow the system theme while the preference is "system".
   useEffect(() => {
     const mq = matchMedia("(prefers-color-scheme: dark)");
     const on = () => { if (useApp.getState().themePreference === "system") useApp.getState().setTheme("system"); };
@@ -51,15 +38,23 @@ export function Shell() {
     return () => mq.removeEventListener("change", on);
   }, []);
 
-  if (app.bootError) return <div className="eg-state"><div style={{ maxWidth: 520 }}><ErrorBanner error={app.bootError} onRetry={() => { void app.boot(); }} /></div></div>;
-  if (!app.ready || !app.user) return <div className="eg-state"><Loading label="Starting workspace…" /></div>;
-
   const known = (id: string | null | undefined) => (id && app.engagements.some((e) => e.id === id) ? id : null);
   const currentId = route.mode === "engage"
     ? route.engagementId ?? known(readEngagePrefs().lastEngagementId) ?? app.engagements[0]?.id ?? null
     : route.mode === "report" ? route.engagementId : known(readEngagePrefs().lastEngagementId) ?? app.engagements[0]?.id ?? null;
+
+  useEffect(() => {
+    if (route.mode === "chat" || route.mode === "split" || route.mode === "canvas") {
+      location.replace(currentId ? `#/engage/${currentId}` : "#/engage");
+    }
+  }, [route.mode, currentId]);
+
+  if (app.bootError) return <div className="eg-state"><div style={{ maxWidth: 520 }}><ErrorBanner error={app.bootError} onRetry={() => { void app.boot(); }} /></div></div>;
+  if (!app.ready || !app.user) return <div className="eg-state"><Loading label="Starting workspace…" /></div>;
+
   const current = app.engagements.find((e) => e.id === currentId) ?? null;
   const canCreate = app.permissions.includes("engagement.create");
+  const finishedRuns = runs.filter((r) => r.status === "completed" || r.status === "failed");
 
   if (route.mode === "report") {
     return <><ReportPage engagementId={route.engagementId} reportId={route.reportId} /><Toasts /></>;
@@ -69,10 +64,9 @@ export function Shell() {
     <div className="ws">
       <header className="ws-top">
         <a className="ws-brand" href="#/engage" aria-label="VulnMapAI home"><span className="ws-brand__mark" aria-hidden="true"><Icon name="graph" size={16} /></span>VulnMapAI</a>
-        <nav className="ws-modes" aria-label="Workspace mode">
-          {MODES.map(([id, label]) => (
-            <a key={id} href={id === "engage" ? (currentId ? `#/engage/${currentId}` : "#/engage") : `#/${id}`} className={cx("ws-mode", route.mode === id && "is-active")} aria-current={route.mode === id ? "page" : undefined}>{label}</a>
-          ))}
+        <nav className="ws-header-actions" aria-label="Create engagement">
+          <Button small icon="plus" onClick={() => setCreating(true)} disabledReason={canCreate ? null : "Your role is not permitted to create engagements"}>New blank engagement</Button>
+          <Button small icon="upload" onClick={() => setAdopting(true)} disabledReason={canCreate && finishedRuns.length > 0 ? null : canCreate ? "No finished scan run has been written yet." : "Your role is not permitted to create engagements"}>From scan run…</Button>
         </nav>
         <Popover label="Engagements" trigger={(p) => (
           <button type="button" className="ws-engsel" {...p}>
@@ -92,13 +86,6 @@ export function Shell() {
                   {e.id === currentId ? <Icon name="check" size={14} /> : null}
                 </a>
               ))}
-              <div className="ws-menu__sep" />
-              <button type="button" role="menuitem" className="ws-menu__item" disabled={!canCreate} title={canCreate ? undefined : "Your role is not permitted to create engagements"} onClick={() => { closeMenu(); setCreating(true); }}>
-                <Icon name="plus" size={15} />New engagement…
-              </button>
-              <button type="button" role="menuitem" className="ws-menu__item" disabled={!canCreate || !runs.length} title={runs.length ? "Create an engagement from a finished scan run" : "No scan run has been written yet"} onClick={() => { closeMenu(); setAdopting(true); }}>
-                <Icon name="upload" size={15} />From scan run…
-              </button>
             </div>
           )}
         </Popover>
@@ -126,9 +113,14 @@ export function Shell() {
           label={`Theme: ${app.themePreference}. Switch to ${THEME_NEXT[app.themePreference]}`} onClick={() => app.setTheme(THEME_NEXT[app.themePreference])} />
       </header>
       <div className="ws-body">
-        {route.mode !== "engage" ? <ExistingMode mode={route.mode} engagementId={currentId} />
+        {route.mode !== "engage" ? <Loading label="Opening Engage…" />
           : currentId ? <EngageWorkspace key={currentId} engagementId={currentId} />
-          : <NoEngagement onCreate={() => setCreating(true)} canCreate={canCreate} />}
+          : <NoEngagement
+            onCreate={() => setCreating(true)}
+            onAdopt={() => setAdopting(true)}
+            canCreate={canCreate}
+            canAdopt={finishedRuns.length > 0}
+          />}
       </div>
       {creating ? <NewEngagementDialog onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); location.hash = `#/engage/${id}`; }} /> : null}
       {adopting ? <AdoptRunDialog onClose={() => setAdopting(false)} onCreated={(id) => { setAdopting(false); location.hash = `#/engage/${id}`; }} /> : null}
@@ -136,4 +128,3 @@ export function Shell() {
     </div>
   );
 }
-

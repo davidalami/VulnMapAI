@@ -4,10 +4,7 @@
 .ws-body { min-height: 0; position: relative; }
 .ws-brand { display: inline-flex; align-items: center; gap: var(--kit-space-2); font-weight: 700; font-size: var(--kit-text-base); color: var(--kit-text); text-decoration: none; white-space: nowrap; }
 .ws-brand__mark { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 8px; background: var(--kit-accent); color: var(--kit-on-accent); }
-.ws-modes { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--kit-surface-sunken); }
-.ws-mode { display: inline-flex; align-items: center; height: 26px; padding: 0 var(--kit-space-3); border-radius: 9px; font-size: var(--kit-text-md); font-weight: 500; color: var(--kit-text-secondary); text-decoration: none; transition: background var(--kit-motion), color var(--kit-motion); }
-.ws-mode:hover { color: var(--kit-text); }
-.ws-mode.is-active { background: var(--kit-surface); color: var(--kit-text); box-shadow: var(--kit-shadow-node); }
+.ws-header-actions { display: flex; align-items: center; gap: var(--kit-space-2); flex: none; min-width: 0; }
 .ws-engsel, .ws-user { display: inline-flex; align-items: center; gap: 6px; height: var(--kit-control-h); max-width: 300px; padding: 0 var(--kit-space-2) 0 var(--kit-space-3); border: 1px solid var(--kit-border); border-radius: var(--kit-radius-control); background: var(--kit-surface); cursor: pointer; font-size: var(--kit-text-md); font-weight: 500; min-width: 0; }
 .ws-engsel:hover, .ws-user:hover { background: var(--kit-surface-hover); }
 .ws-user__role { color: var(--kit-text-muted); font-weight: 400; font-size: var(--kit-text-sm); }
@@ -57,8 +54,8 @@
 body.is-resizing { cursor: col-resize; user-select: none; }
 
 .ws-top > * { flex: none; }
-.ws-top > .ws-popover:first-of-type { flex: 0 1 auto; min-width: 72px; }
-.ws-top > .ws-popover:first-of-type .ws-engsel { max-width: min(300px, 100%); width: 100%; }
+.ws-top .ws-popover:has(.ws-engsel) { flex: 0 1 auto; min-width: 72px; }
+.ws-top .ws-popover:has(.ws-engsel) .ws-engsel { max-width: min(300px, 100%); width: 100%; }
 .ws-top > .kit-grow { flex: 1 1 0; min-width: 0; }
 
 @media (max-width: 1100px) {
@@ -67,13 +64,12 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 @media (max-width: 860px) {
   .ws-user__name, .ws-user__role { display: none; }
   .ws-top { gap: var(--kit-space-2); }
-  .ws-mode { padding: 0 var(--kit-space-2); }
+  .ws-header-actions { gap: 6px; flex-wrap: wrap; }
 }
 @media (max-width: 640px) {
   .ws-brand { font-size: 0; gap: 0; }
-  .ws-top { padding: 0 var(--kit-space-2); gap: 6px; }
-  .ws-modes { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  .ws-mode { padding: 0 6px; font-size: var(--kit-text-sm); }
+  .ws-top { gap: 6px; padding: 0 var(--kit-space-2); flex-wrap: wrap; min-height: 48px; height: auto; padding-block: 6px; }
+  .ws-header-actions { order: 3; flex: 1 1 100%; }
   .ws-user { padding: 0 6px; }
   .ws-popover__panel { position: fixed; top: 52px; left: 8px; right: 8px; min-width: 0; max-width: none; }
 }

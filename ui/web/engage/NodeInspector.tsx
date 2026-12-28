@@ -268,8 +268,8 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
       {e.kind === "asset" && detail.scope ? (
         <Section title="Scope association">
           {detail.scope.entry
-            ? <p>Matches the permitted-asset entry {mono(detail.scope.entry)}.</p>
-            : <p className="kit-muted">This target is not listed under any permitted-asset entry. That does not block discovery, imports, or module runs.</p>}
+            ? <p>In scope — matches permitted-asset entry {mono(detail.scope.entry)}.</p>
+            : <p className="kit-muted">Not listed under a permitted-asset entry yet. Adding the target or running approved discovery records it here.</p>}
           <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Permitted assets: {detail.scope.permitted.join(", ")}</p>
         </Section>
       ) : null}

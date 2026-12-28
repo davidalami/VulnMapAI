@@ -48,16 +48,20 @@ const tab = (name: "overview" | "details" | "evidence" | "history" | "notes") =>
 
 export const ACTIONS: ActionDef[] = [
   // ----- Review
-  { id: "asset.details", label: "Asset details", description: "Open identifier, scope association and observation summary.", icon: "info", group: "Review", kinds: ["asset"], unavailable: () => null, run: tab("details") },
-  { id: "asset.scope-review", label: "Review scope", description: "Show which permitted-asset entry covers this target.", icon: "shield", group: "Review", kinds: ["asset"], unavailable: () => null, run: tab("overview") },
   {
-    id: "discovery.run", label: "Approved discovery", description: "Start a reviewed, non-intrusive nmap discovery run for this target: open ports, then service versions.", icon: "crosshair", group: "Review", kinds: ["asset"],
+    id: "discovery.run", label: "Start discovery", description: "Start a reviewed, non-intrusive nmap discovery run for this target: open ports, then service versions.", icon: "crosshair", group: "Review", kinds: ["asset"],
     unavailable: (ctx) => (ctx.capabilities && ctx.capabilities.discovery.length > 0
       ? needs("import.run", "start discovery operations")(ctx)
       : ctx.capabilities?.discoveryUnavailableReason ?? "Eligibility for discovery could not be established."),
     run: dialog("discovery"),
   },
+  { id: "asset.details", label: "Asset details", description: "Open identifier, scope association and observation summary.", icon: "info", group: "Review", kinds: ["asset"], unavailable: () => null, run: tab("details") },
+  { id: "asset.scope-review", label: "Review scope", description: "Show which permitted-asset entry covers this target.", icon: "shield", group: "Review", kinds: ["asset"], unavailable: () => null, run: tab("overview") },
   { id: "import.results", label: "Import results", description: "Import an operator-produced result artifact or a synthetic fixture for this target.", icon: "upload", group: "Record", kinds: ["asset"], unavailable: needs("import.run", "import results"), run: (ctx) => useEngage.getState().openDialog({ type: "import", nodeId: ctx.node.id }) },
+  {
+    id: "asset.remove", label: "Remove target", description: "Delete this target and every service, observation and finding recorded beneath it on the graph.", icon: "x",
+    group: "Record", kinds: ["asset"], unavailable: needs("asset.add", "remove targets"), run: dialog("remove-target"),
+  },
   { id: "history.observations", label: "Observation history", description: "Inspect the immutable source observations behind the current summary.", icon: "clock", group: "Review", kinds: ["service", "technology", "endpoint"], unavailable: () => null, run: tab("history") },
   { id: "service.metadata", label: "Review metadata", description: "Open protocol, product, version and confidence with provenance.", icon: "info", group: "Review", kinds: ["service", "technology", "endpoint"], unavailable: () => null, run: tab("details") },
   {
