@@ -82,6 +82,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 const get = <T>(path: string) => request<T>("GET", path);
 const post = <T>(path: string, body: unknown = {}) => request<T>("POST", path, body);
 const patch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body);
+const del = <T>(path: string) => request<T>("DELETE", path);
 const e = (id: string) => `/api/engagements/${encodeURIComponent(id)}`;
 
 export interface AssetResult { input: string; status: "created" | "duplicate" | "rejected"; identifier?: string; nodeId?: string; reason?: string }
@@ -216,6 +217,7 @@ export const api = {
   engagement: (id: string) => get<Engagement>(e(id)),
   graph: (id: string) => get<GraphReadModel>(`${e(id)}/graph`),
   addAssets: (id: string, identifiers: string[]) => post<{ results: AssetResult[]; revision: number }>(`${e(id)}/assets`, { identifiers }),
+  removeTarget: (id: string, nodeId: string) => del<{ removedNodeId: string; removedEntityIds: string[]; revision: number }>(`${e(id)}/nodes/${nodeId}`),
   node: (id: string, nodeId: string) => get<NodeDetail>(`${e(id)}/nodes/${nodeId}`),
   history: (id: string) => get<HistoryEntry[]>(`${e(id)}/history?limit=200`),
   addNote: (id: string, nodeId: string, text: string) => post<Note>(`${e(id)}/nodes/${nodeId}/notes`, { text }),

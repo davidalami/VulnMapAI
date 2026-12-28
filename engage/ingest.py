@@ -20,8 +20,8 @@ from engage.core import (
 )
 from engage.evidence import MAX_ARTIFACT_BYTES, store_evidence
 from engage.findings import blank_finding
-from engage.graph import create_entity, ensure_edge, refresh_label
-from engage.identifiers import match_scope, parse_identifier
+from engage.graph import create_entity, ensure_edge, ensure_permitted_asset, refresh_label
+from engage.identifiers import parse_identifier
 from engage.importers.builtin import ImportFormatError, detect_importer, find_importer
 
 CONFIDENCE_RANK = {'unknown': 0, 'low': 1, 'medium': 2, 'high': 3}
@@ -88,7 +88,7 @@ def reconcile(tx, normalized, import_id, artifact_evidence_id=None, resolutions=
         key = 'asset|{}'.format(parsed['canonical'])
         asset = doc['entities'].get(doc['keys'].get(key))
         if asset is None:
-            entry = match_scope(parsed['canonical'], doc['meta']['scope'])
+            entry = ensure_permitted_asset(tx, parsed['canonical'])
             asset = create_entity(tx, 'asset', {
                 'identifier': parsed['canonical'], 'identifierType': parsed['type'],
                 'displayName': parsed['canonical'], 'scopeEntry': entry, 'addedVia': 'import',

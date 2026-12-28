@@ -15,7 +15,7 @@ import {
 } from "../ui.tsx";
 import { actionsFor, contextFor, GROUP_ORDER } from "./action-registry.ts";
 import { chatKey, useChat, type ChatTurn } from "./chat-store.ts";
-import { afterWrite, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
+import { afterWrite, discoveryRunningFor, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
 import { KIND_LABEL, kindCounts, KIND_PLURAL, presentNode } from "./entity-presenters.ts";
 import { useGraphView } from "./graph-view-store.ts";
 import { isCanvasKind } from "./graph-model.ts";
@@ -58,9 +58,14 @@ function Rows({ rows }: { rows: Array<[string, ReactNode]> }) {
 const mono = (text: string) => <span className="kit-mono kit-break">{text}</span>;
 const list = (items: string[], empty: string) => (items.length ? items.join(", ") : <span className="kit-muted">{empty}</span>);
 
-function summaryRows(e: Entity): Array<[string, ReactNode]> {
+function assetLastObserved(e: Extract<Entity, { kind: "asset" }>, scanning: boolean): ReactNode {
+  if (scanning) return <span className="kit-muted">Scanning..</span>;
+  return e.lastObservedAt ? formatDateTime(e.lastObservedAt) : <span className="kit-muted">No results yet</span>;
+}
+
+function summaryRows(e: Entity, assetScanning = false): Array<[string, ReactNode]> {
   switch (e.kind) {
-    case "asset": return [["Identifier", mono(e.identifier)], ["Type", e.identifierType.toUpperCase()], ["Scope entry", e.scopeEntry ? mono(e.scopeEntry) : <Chip tone="danger" icon="alert">Not in scope</Chip>], ["Added", e.addedVia === "import" ? "By an import" : "By an operator"], ["Last observed", e.lastObservedAt ? formatDateTime(e.lastObservedAt) : <span className="kit-muted">No results yet</span>]];
+    case "asset": return [["Identifier", mono(e.identifier)], ["Type", e.identifierType.toUpperCase()], ["Scope entry", e.scopeEntry ? mono(e.scopeEntry) : <Chip tone="danger" icon="alert">Not in scope</Chip>], ["Added", e.addedVia === "import" ? "By an import" : "By an operator"], ["Last observed", assetLastObserved(e, assetScanning)]];
     case "service": return [["Port", `${e.port}/${e.transport.toUpperCase()}`], ["Service", e.name], ["Product", e.product], ["Version", e.version], ["Confidence", titleCase(e.confidence)], ["First seen", formatDateTime(e.firstSeen)], ["Last seen", formatDateTime(e.lastSeen)]];
     case "technology": return [["Name", e.name], ["Observed version", e.version], ["Confidence", titleCase(e.confidence)], ["Source", e.source], ["First seen", formatDateTime(e.firstSeen)], ["Last seen", formatDateTime(e.lastSeen)]];
     case "endpoint": return [["Method", e.method], ["Path", mono(e.path)], ["Status", e.statusCode === null ? null : `HTTP ${e.statusCode}`], ["Length", e.contentLength === null ? null : formatBytes(e.contentLength)], ["Source", e.source], ["Last seen", formatDateTime(e.lastSeen)]];
@@ -251,13 +256,15 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
 
 function OverviewTab({ detail }: { detail: NodeDetail }) {
   const e = detail.node.entity;
+  const discoveries = useEngage((s) => s.discoveries);
+  const assetScanning = discoveryRunningFor(detail.node.id, discoveries);
   // Linked entities names the structural neighbours only. Observations and findings are attributes
   // of this node: they appear in the sections below, not as peers in this list.
   const linkedCanvas = detail.linked.filter((l) => isCanvasKind(l.entityKind));
   const hiddenLinks = detail.linked.length - linkedCanvas.length;
   return (
     <>
-      <Section title="Summary"><Rows rows={summaryRows(e)} /></Section>
+      <Section title="Summary"><Rows rows={summaryRows(e, assetScanning)} /></Section>
       {e.kind === "finding" ? (
         <Section title="Validation rationale">
           <Text value={e.validationRationale} />
@@ -268,8 +275,8 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
       {e.kind === "asset" && detail.scope ? (
         <Section title="Scope association">
           {detail.scope.entry
-            ? <p>Matches the permitted-asset entry {mono(detail.scope.entry)}.</p>
-            : <p className="kit-muted">This target is not listed under any permitted-asset entry. That does not block discovery, imports, or module runs.</p>}
+            ? <p>In scope — matches permitted-asset entry {mono(detail.scope.entry)}.</p>
+            : <p className="kit-muted">Not listed under a permitted-asset entry yet. Adding the target or running approved discovery records it here.</p>}
           <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Permitted assets: {detail.scope.permitted.join(", ")}</p>
         </Section>
       ) : null}
@@ -299,6 +306,8 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
 }
 
 function DetailsTab({ detail }: { detail: NodeDetail }) {
+  const discoveries = useEngage((s) => s.discoveries);
+  const assetScanning = discoveryRunningFor(detail.node.id, discoveries);
   const e = detail.node.entity;
   const users = useApp((s) => s.users);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
@@ -350,7 +359,8 @@ function DetailsTab({ detail }: { detail: NodeDetail }) {
           <Section title="Limitations"><Text value={e.limitations} /></Section>
         </>
       ) : null}
-      {["asset", "service", "technology", "endpoint"].includes(e.kind) ? <Section title="Fields"><Rows rows={summaryRows(e)} /></Section> : null}
+      {["asset", "service", "technology", "endpoint"].includes(e.kind)
+        ? <Section title="Fields"><Rows rows={summaryRows(e, assetScanning)} /></Section> : null}
       <Section title="Provenance">
         <Rows rows={[
           ["Entity ID", mono(e.id)], ["Node ID", mono(detail.node.id)], ["Revision", String(e.revision)],

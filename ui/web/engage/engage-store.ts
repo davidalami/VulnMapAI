@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 import type { EngageEvent, Engagement, GraphNode, GraphReadModel, ImportJob, ReportRecord } from "../../shared/contracts.ts";
-import { api, ApiFailure } from "../api.ts";
+import { api, ApiFailure, type DiscoveryJob } from "../api.ts";
 import { writeEngagePrefs } from "../app-store.ts";
 import { DEFAULT_FILTERS, type Filters } from "./graph-model.ts";
 import { useGraphView } from "./graph-view-store.ts";
@@ -19,7 +19,7 @@ export type DialogState =
   | { type: "activity" }
   | { type: "export" }
   | { type: "review-finding" | "edit-finding" | "assign-remediation" | "update-remediation" | "attach-evidence"
-      | "link-evidence" | "record-finding" | "advisories" | "modules" | "redact-evidence" | "review-evidence" | "relevance" | "discovery"; nodeId: string };
+      | "link-evidence" | "record-finding" | "advisories" | "modules" | "redact-evidence" | "review-evidence" | "relevance" | "discovery" | "remove-target"; nodeId: string };
 
 export type Connection = "connecting" | "live" | "reconnecting" | "offline";
 
@@ -43,6 +43,7 @@ interface EngageStore {
   dialog: DialogState | null;
   contextMenu: { x: number; y: number; nodeId: string | null } | null;
   imports: ImportJob[];
+  discoveries: DiscoveryJob[];
   reports: ReportRecord[];
   connection: Connection;
   /** Bumped whenever evidence or finding detail may have changed without a graph revision. */
@@ -67,6 +68,7 @@ interface EngageStore {
   openContextMenu: (menu: EngageStore["contextMenu"]) => void;
   focusNodes: (ids: string[]) => void;
   upsertImport: (job: ImportJob) => void;
+  upsertDiscovery: (job: DiscoveryJob) => void;
   upsertReport: (report: ReportRecord) => void;
 }
 
@@ -107,8 +109,12 @@ export const useEngage = create<EngageStore>((set, get) => {
         if (!s.graph || event.revision > s.graph.revision) scheduleRefresh();
         break;
       case "import.status": {
-        const job = (event.payload as { import?: ImportJob }).import;
-        if (job) get().upsertImport(job);
+        const payload = event.payload as { import?: ImportJob; discovery?: DiscoveryJob };
+        if (payload.import) get().upsertImport(payload.import);
+        if (payload.discovery) {
+          get().upsertDiscovery(payload.discovery);
+          if (payload.discovery.status === "complete") scheduleRefresh();
+        }
         break;
       }
       case "report.status": {
@@ -150,7 +156,7 @@ export const useEngage = create<EngageStore>((set, get) => {
     engagementId: null, engagement: null, status: "idle", error: null, graph: null, refreshError: null,
     selection: [], inspectorTab: "overview", inspectorOpen: true, viewMode: "graph", panel: null, selectMode: false,
     search: "", filters: DEFAULT_FILTERS, minimap: false, dialog: null, contextMenu: null,
-    imports: [], reports: [], connection: "connecting", detailEpoch: 0, focusRequest: null,
+    imports: [], discoveries: [], reports: [], connection: "connecting", detailEpoch: 0, focusRequest: null,
 
     open: async (engagementId) => {
       closeStream();
@@ -158,7 +164,8 @@ export const useEngage = create<EngageStore>((set, get) => {
       useGraphView.getState().reset();
       set({
         engagementId, engagement: null, status: "loading", error: null, graph: null, refreshError: null, selection: [],
-        inspectorTab: "overview", search: "", filters: DEFAULT_FILTERS, dialog: null, contextMenu: null, imports: [], reports: [],
+        inspectorTab: "overview", search: "", filters: DEFAULT_FILTERS, dialog: null, contextMenu: null,
+        imports: [], discoveries: [], reports: [],
         panel: null, connection: "connecting",
       });
       try {
@@ -172,9 +179,11 @@ export const useEngage = create<EngageStore>((set, get) => {
           connect(engagementId);
           return;
         }
-        const [graph, imports, reports] = await Promise.all([api.graph(engagementId), api.imports(engagementId), api.reports(engagementId)]);
+        const [graph, imports, discoveries, reports] = await Promise.all([
+          api.graph(engagementId), api.imports(engagementId), api.discoveries(engagementId), api.reports(engagementId),
+        ]);
         if (get().engagementId !== engagementId) return;
-        set({ engagement, graph, imports, reports, status: "ready" });
+        set({ engagement, graph, imports, discoveries, reports, status: "ready" });
         const view = useGraphView.getState();
         void view.reconcile(graph);
         void view.load(engagementId);
@@ -219,8 +228,8 @@ export const useEngage = create<EngageStore>((set, get) => {
         const reports = await api.reports(engagementId);
         if (get().engagementId !== engagementId) return;
         if (get().status === "reports-only") { set({ reports }); return; }
-        const imports = await api.imports(engagementId);
-        if (get().engagementId === engagementId) set({ imports, reports });
+        const [imports, discoveries] = await Promise.all([api.imports(engagementId), api.discoveries(engagementId)]);
+        if (get().engagementId === engagementId) set({ imports, discoveries, reports });
       } catch { /* the lists refresh again on the next event */ }
     },
 
@@ -252,6 +261,14 @@ export const useEngage = create<EngageStore>((set, get) => {
       if (!newer(job, current)) return s;
       return { imports: current ? s.imports.map((i) => (i.id === job.id ? job : i)) : [job, ...s.imports] };
     }),
+    upsertDiscovery: (job) => set((s) => {
+      const current = s.discoveries.find((d) => d.id === job.id);
+      return {
+        discoveries: current
+          ? s.discoveries.map((d) => (d.id === job.id ? job : d))
+          : [job, ...s.discoveries],
+      };
+    }),
     upsertReport: (report) => set((s) => {
       const current = s.reports.find((r) => r.id === report.id);
       if (current && (report.revision < current.revision || !newer(report, current))) return s;
@@ -259,6 +276,10 @@ export const useEngage = create<EngageStore>((set, get) => {
     }),
   };
 });
+
+export function discoveryRunningFor(nodeId: string | null | undefined, discoveries: DiscoveryJob[]): boolean {
+  return !!nodeId && discoveries.some((d) => d.nodeId === nodeId && d.status === "running");
+}
 
 export function nodeById(graph: GraphReadModel | null, id: string | null | undefined): GraphNode | null {
   if (!graph || !id) return null;

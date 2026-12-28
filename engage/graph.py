@@ -7,6 +7,9 @@ a node is the truth; a node only carries the label and revision the canvas draws
 from __future__ import annotations
 
 from engage.contracts import ENTITY_ID_PREFIX, RELATIONSHIP_SCHEMA, is_relationship_allowed
+
+# Kinds the canvas draws; removal follows this spine rather than cross-link edges.
+_CANVAS_KINDS = frozenset(('asset', 'service', 'technology', 'endpoint'))
 from engage.core import (
     can, check_revision, commit, empty_engagement_doc, forbidden, get_doc, has_grant, invalid,
     iso_date, new_id, not_found, only_fields, require_permission, str_field,
@@ -183,6 +186,165 @@ def edges_of(doc, node_id):
             if edge['sourceNodeId'] == node_id or edge['targetNodeId'] == node_id]
 
 
+def ensure_permitted_asset(tx, canonical):
+    """
+    Returns the scope entry that covers one identifier, adding it when absent.
+
+    Targets the operator adds or discovers are recorded as permitted assets so the
+    engagement scope reflects what is being assessed.
+
+    Args:
+        tx (Transaction): Open transaction.
+        canonical (str): Canonical asset identifier.
+
+    Returns:
+        str: The matching scope entry text.
+    """
+    entry = match_scope(canonical, tx.doc['meta']['scope'])
+    if entry is not None:
+        return entry
+    parsed = parse_scope_entry(canonical)
+    scope_value = parsed['canonical'] if parsed['ok'] else canonical
+    if scope_value not in tx.doc['meta']['scope']:
+        tx.doc['meta']['scope'].append(scope_value)
+        tx.doc['meta']['updatedAt'] = tx.now
+    return scope_value
+
+
+def _canvas_spine_nodes(doc, root_node_id):
+    """
+    Collects canvas nodes below one target by following structural hierarchy edges.
+
+    Cross-links such as evidence ``describes`` are ignored so a shared evidence item
+    cannot pull removal into another target's graph.
+
+    Args:
+        doc (dict): Engagement document.
+        root_node_id (str): The target's node identifier.
+
+    Returns:
+        set: Canvas node ids owned by this target's branch.
+    """
+    nodes = doc['nodes']
+    if root_node_id not in nodes:
+        return set()
+    seen = {root_node_id}
+    queue = [root_node_id]
+    while queue:
+        node_id = queue.pop()
+        for edge in doc['edges'].values():
+            source_id, target_id = edge['sourceNodeId'], edge['targetNodeId']
+            source = nodes.get(source_id)
+            target = nodes.get(target_id)
+            if source is None or target is None:
+                continue
+            if source['entityKind'] not in _CANVAS_KINDS or target['entityKind'] not in _CANVAS_KINDS:
+                continue
+            rule = RELATIONSHIP_SCHEMA.get(edge['relationship'])
+            if rule is None:
+                continue
+            forward = rule[3] != 'reverse'
+            parent_id = source_id if forward else target_id
+            child_id = target_id if forward else source_id
+            if parent_id == node_id and child_id not in seen:
+                seen.add(child_id)
+                queue.append(child_id)
+    return seen
+
+
+def _entities_owned_by_asset(doc, asset_entity_id, spine_node_ids):
+    """
+    Lists every domain record that belongs to one target, including node-less observations.
+
+    Args:
+        doc (dict): Engagement document.
+        asset_entity_id (str): The asset entity identifier.
+        spine_node_ids (set): Canvas nodes in the target's structural branch.
+
+    Returns:
+        set: Entity identifiers to delete.
+    """
+    entity_ids = {asset_entity_id}
+    for node_id in spine_node_ids:
+        node = doc['nodes'].get(node_id)
+        if node:
+            entity_ids.add(node['entityId'])
+    for entity in doc['entities'].values():
+        if entity.get('assetId') == asset_entity_id:
+            entity_ids.add(entity['id'])
+    finding_ids = {eid for eid in entity_ids
+                   if doc['entities'].get(eid, {}).get('kind') == 'finding'}
+    nodes = doc['nodes']
+    for edge in doc['edges'].values():
+        if edge['relationship'] != 'addressed-by':
+            continue
+        source = nodes.get(edge['sourceNodeId'])
+        target = nodes.get(edge['targetNodeId'])
+        if source and source['entityId'] in finding_ids:
+            entity_ids.add(target['entityId'])
+        if target and target['entityId'] in finding_ids:
+            entity_ids.add(source['entityId'])
+    for entity in doc['entities'].values():
+        if entity['kind'] != 'evidence':
+            continue
+        evidence_node = doc['nodeByEntity'].get(entity['id'])
+        if evidence_node is None:
+            continue
+        linked = set()
+        for edge in doc['edges'].values():
+            other_node = None
+            if edge['sourceNodeId'] == evidence_node:
+                other_node = edge['targetNodeId']
+            elif edge['targetNodeId'] == evidence_node:
+                other_node = edge['sourceNodeId']
+            if other_node is None:
+                continue
+            other = nodes.get(other_node)
+            if other:
+                linked.add(other['entityId'])
+        if linked and linked <= entity_ids:
+            entity_ids.add(entity['id'])
+    return entity_ids
+
+
+def _purge_asset(tx, node_ids, entity_ids):
+    """
+    Removes owned nodes and entities, incident edges, notes, lookup keys and artifacts.
+
+    Edges touching a removed node are always dropped. Evidence that also describes another
+    target is kept when it is not wholly owned by this asset.
+
+    Args:
+        tx (Transaction): Open transaction.
+        node_ids (set): Graph node identifiers to delete.
+        entity_ids (set): Domain records to delete.
+
+    Returns:
+        set: Removed entity identifiers.
+    """
+    edge_ids = [edge_id for edge_id, edge in tx.doc['edges'].items()
+                if edge['sourceNodeId'] in node_ids or edge['targetNodeId'] in node_ids]
+    for edge_id in edge_ids:
+        edge = tx.doc['edges'].pop(edge_id)
+        key = '{}|{}|{}'.format(edge['sourceNodeId'], edge['targetNodeId'], edge['relationship'])
+        tx.doc['edgeKeys'].pop(key, None)
+    note_ids = [note_id for note_id, note in tx.doc['notes'].items() if note['nodeId'] in node_ids]
+    for note_id in note_ids:
+        tx.doc['notes'].pop(note_id)
+    for entity_id in entity_ids:
+        if tx.doc['entities'].get(entity_id, {}).get('kind') == 'evidence':
+            tx.doc['artifacts'].pop(entity_id, None)
+        tx.doc['entities'].pop(entity_id, None)
+        tx.doc['nodeByEntity'].pop(entity_id, None)
+    for node_id in node_ids:
+        tx.doc['nodes'].pop(node_id, None)
+    for key, value in list(tx.doc['keys'].items()):
+        if value in entity_ids:
+            tx.doc['keys'].pop(key)
+    tx.touch()
+    return entity_ids
+
+
 def related(doc, entity_id, relationship, direction):
     """
     Lists entities linked to one entity through a relationship.
@@ -281,11 +443,11 @@ def create_engagement(ctx, user, body):
         fields['ownerId'] = 'Select an engagement owner.'
     scope = []
     raw_scope = body.get('scope')
-    if not isinstance(raw_scope, list) or len(raw_scope) == 0:
-        fields['scope'] = 'List at least one permitted asset (address, CIDR block, hostname or *.domain).'
+    if not isinstance(raw_scope, list):
+        fields['scope'] = 'Permitted assets must be a list (use an empty list when none are known yet).'
     elif len(raw_scope) > 200:
         fields['scope'] = 'At most 200 scope entries are supported.'
-    else:
+    elif len(raw_scope) > 0:
         rejected = []
         for raw in raw_scope:
             parsed = parse_scope_entry(raw)
@@ -377,7 +539,7 @@ def add_assets(ctx, user, engagement_id, body):
             if not parsed['ok']:
                 results.append({'input': text, 'status': 'rejected', 'reason': parsed['reason']})
                 continue
-            entry = match_scope(parsed['canonical'], tx.doc['meta']['scope'])
+            entry = ensure_permitted_asset(tx, parsed['canonical'])
             key = 'asset|{}'.format(parsed['canonical'])
             existing_id = tx.doc['keys'].get(key)
             if existing_id:
@@ -395,6 +557,46 @@ def add_assets(ctx, user, engagement_id, body):
             results.append({'input': text, 'status': 'created', 'identifier': parsed['canonical'],
                             'nodeId': tx.doc['nodeByEntity'][asset['id']]})
         return {'results': results}
+
+    result = commit(ctx, engagement_id, user, mutator)
+    result['revision'] = ctx.db['engagements'][engagement_id]['meta']['revision']
+    return result
+
+
+def remove_asset(ctx, user, engagement_id, node_id):
+    """
+    Removes one target and every graph record beneath it.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        engagement_id (str): Target engagement.
+        node_id (str): The asset node to remove.
+
+    Returns:
+        dict: `removedNodeId`, `removedEntityIds`, and the committed `revision`.
+
+    Raises:
+        ApiError: 403 without `asset.add`, 404, or 422 when the node is not a target.
+    """
+    doc0 = get_doc(ctx, user, engagement_id)
+    require_permission(ctx, user, doc0, 'asset.add', 'remove targets')
+    node = doc0['nodes'].get(node_id)
+    if node is None:
+        raise not_found()
+    entity = doc0['entities'].get(node['entityId'])
+    if entity is None or entity['kind'] != 'asset':
+        raise invalid('Only a target node can be removed here.', {'field': 'nodeId'})
+
+    def mutator(tx):
+        spine = _canvas_spine_nodes(tx.doc, node_id)
+        entity_ids = _entities_owned_by_asset(tx.doc, entity['id'], spine)
+        node_ids = {nid for nid, item in tx.doc['nodes'].items() if item['entityId'] in entity_ids}
+        entity_ids = _purge_asset(tx, node_ids, entity_ids)
+        identifier = entity['identifier']
+        tx.log('asset.remove', 'Removed target {}'.format(identifier),
+               {'entityId': entity['id'], 'nodeId': node_id})
+        return {'removedNodeId': node_id, 'removedEntityIds': sorted(entity_ids)}
 
     result = commit(ctx, engagement_id, user, mutator)
     result['revision'] = ctx.db['engagements'][engagement_id]['meta']['revision']

@@ -109,6 +109,36 @@ def test_denied_attempts_are_recorded(client):
 # ---------------------------------------------------------------- closed surface
 
 
+def test_a_blank_engagement_can_be_created_without_permitted_assets(client):
+    _as(client, 'usr_operator')
+    response = client.post('/api/engagements', json={
+        'name': 'Blank HTTP engagement',
+        'purpose': 'Created without any permitted assets in the request.',
+        'ownerId': 'usr_operator',
+        'scope': [],
+        'windowStart': '2026-01-01T00:00:00+00:00',
+        'windowEnd': '2027-01-01T00:00:00+00:00',
+    })
+    assert response.status_code == 201, response.get_data(as_text=True)
+    body = response.get_json()
+    assert body['scope'] == []
+    graph = client.get('/api/engagements/{}/graph'.format(body['id'])).get_json()
+    assert graph['nodes'] == []
+
+
+def test_a_target_node_can_be_removed_from_the_graph(client):
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    created = client.post('/api/engagements/{}/assets'.format(engagement_id),
+                          json={'identifiers': ['10.20.30.40']}).get_json()
+    node_id = created['results'][0]['nodeId']
+    assert node_id
+    removed = client.delete('/api/engagements/{}/nodes/{}'.format(engagement_id, node_id))
+    assert removed.status_code == 200, removed.get_data(as_text=True)
+    graph = client.get('/api/engagements/{}/graph'.format(engagement_id)).get_json()
+    assert not any(item['id'] == node_id for item in graph['nodes'])
+
+
 def test_no_command_execution_surface_exists(client):
     """Discovery and a module run are closed operations, not a command runner."""
     _as(client, 'usr_operator')

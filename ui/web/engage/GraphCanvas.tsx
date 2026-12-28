@@ -10,7 +10,7 @@ import { RELATIONSHIP_SCHEMA, type GraphNode } from "../../shared/contracts.ts";
 import { useApp } from "../app-store.ts";
 import { cx, EmptyState, Button } from "../ui.tsx";
 import { presentNode } from "./entity-presenters.ts";
-import { useEngage } from "./engage-store.ts";
+import { discoveryRunningFor, useEngage } from "./engage-store.ts";
 import { GraphNodeComponent, type EngageNode } from "./GraphNode.tsx";
 import { NODE_H, NODE_W } from "./graph-layout.ts";
 import { computeVisibility, searchNodes, canvasNodes, type Visibility } from "./graph-model.ts";
@@ -43,6 +43,7 @@ export function useGraphDerived(): { visibility: Visibility | null; matches: Set
 
 export function GraphCanvas() {
   const graph = useEngage((s) => s.graph);
+  const discoveries = useEngage((s) => s.discoveries);
   const selection = useEngage((s) => s.selection);
   const selectMode = useEngage((s) => s.selectMode);
   const minimap = useEngage((s) => s.minimap);
@@ -71,7 +72,9 @@ export function GraphCanvas() {
     for (const node of canvasNodes(graph.nodes)) {
       const position = positions[node.id];
       if (!visibility.visible.has(node.id) || !position) continue;
-      const present = presentNode(node);
+      const present = presentNode(node, {
+        assetScanning: node.entityKind === "asset" && discoveryRunningFor(node.id, discoveries),
+      });
       out.push({
         id: node.id,
         type: "entity",
@@ -94,7 +97,7 @@ export function GraphCanvas() {
       });
     }
     return out;
-  }, [graph, hierarchy, visibility, positions, pinned, collapsed, selection, direction, matches]);
+  }, [graph, discoveries, hierarchy, visibility, positions, pinned, collapsed, selection, direction, matches]);
 
   const edges = useMemo<Edge[]>(() => {
     if (!hierarchy || !visibility) return [];

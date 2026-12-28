@@ -25,11 +25,14 @@ export interface NodePresentation {
   ariaLabel: string;
 }
 
-export function presentEntity(entity: Entity, label: string): NodePresentation {
+export function presentEntity(entity: Entity, label: string, opts?: { assetScanning?: boolean }): NodePresentation {
   const kind = entity.kind;
   const base = { kind, kindLabel: KIND_LABEL[kind], title: label, severity: null as Severity | null };
   switch (entity.kind) {
     case "asset": {
+      if (opts?.assetScanning) {
+        return { ...base, subtitle: "Target · Scanning..", ariaLabel: `Target ${label}, scanning in progress` };
+      }
       const subtitle = entity.lastObservedAt ? `Target · observed ${formatDate(entity.lastObservedAt)}` : "Target · no results yet";
       return { ...base, subtitle, ariaLabel: `Target ${label}, ${entity.lastObservedAt ? `last observed ${formatDate(entity.lastObservedAt)}` : "no results yet"}` };
     }
@@ -62,8 +65,8 @@ export function presentEntity(entity: Entity, label: string): NodePresentation {
   }
 }
 
-export function presentNode(node: GraphNode): NodePresentation {
-  return presentEntity(node.entity, node.label);
+export function presentNode(node: GraphNode, opts?: { assetScanning?: boolean }): NodePresentation {
+  return presentEntity(node.entity, node.label, opts);
 }
 
 export function kindCounts(nodes: GraphNode[]): Record<EntityKind, number> {

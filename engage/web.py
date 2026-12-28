@@ -286,6 +286,11 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def node(engagement_id, node_id):
         return ok(graph_service.read_node_detail(state.ctx, _current_user(state), engagement_id, node_id))
 
+    @blueprint.route('/api/engagements/<engagement_id>/nodes/<node_id>', methods=['DELETE'])
+    @guard
+    def remove_node(engagement_id, node_id):
+        return ok(graph_service.remove_asset(state.ctx, _current_user(state), engagement_id, node_id))
+
     @blueprint.route('/api/engagements/<engagement_id>/nodes/<node_id>/notes', methods=['POST'])
     @guard
     def add_note(engagement_id, node_id):

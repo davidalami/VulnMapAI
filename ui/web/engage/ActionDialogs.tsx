@@ -708,6 +708,7 @@ function Discovery({ nodeId }: { nodeId: string }) {
       const started = await api.startDiscovery(engagementId, {
         operationId: operation?.id ?? "nmap-service-discovery", nodeId, topPorts: parsedPorts, udp, ipv6,
       });
+      useEngage.getState().upsertDiscovery(started);
       setJob(started);
       toast.ok("Discovery started");
     });
@@ -718,6 +719,7 @@ function Discovery({ nodeId }: { nodeId: string }) {
     if (!job || job.status !== "running") return;
     const t = setInterval(() => {
       api.discovery(engagementId, job.id).then((next) => {
+        useEngage.getState().upsertDiscovery(next);
         setJob(next);
         if (next.status === "complete") void afterWrite();
       }, () => { /* the next poll retries */ });
@@ -727,7 +729,7 @@ function Discovery({ nodeId }: { nodeId: string }) {
 
   if (!operation) {
     return (
-      <Dialog title="Approved discovery" subtitle={`Target ${node.label}`} onClose={close} footer={<Button onClick={close}>Close</Button>}>
+      <Dialog title="Start discovery" subtitle={`Target ${node.label}`} onClose={close} footer={<Button onClick={close}>Close</Button>}>
         <div className="kit-banner kit-banner--warn"><Icon name="info" /><span>{capabilities?.discoveryUnavailableReason ?? "No approved discovery operation is available."}</span></div>
       </Dialog>
     );
@@ -735,7 +737,7 @@ function Discovery({ nodeId }: { nodeId: string }) {
 
   const running = job?.status === "running";
   return (
-    <Dialog title="Approved discovery" subtitle={`Target ${node.label} · ${operation.name}`} onClose={close} busy={submit.busy}
+    <Dialog title="Start discovery" subtitle={`Target ${node.label} · ${operation.name}`} onClose={close} busy={submit.busy}
       footer={job ? <Button onClick={close}>Close</Button>
         : <><Button onClick={close} disabled={submit.busy}>Cancel</Button><Button variant="primary" icon="crosshair" busy={submit.busy} disabledReason={portError} onClick={start}>Start discovery</Button></>}>
       <div className="kit-stack">
@@ -763,6 +765,31 @@ function Discovery({ nodeId }: { nodeId: string }) {
   );
 }
 
+function RemoveTarget({ nodeId }: { nodeId: string }) {
+  const found = useNode(nodeId, "asset");
+  const engagementId = useEngage((s) => s.engagementId)!;
+  const submit = useSubmit();
+  if (!found) return null;
+  const { node, entity } = found;
+  const remove = () => submit.run(async () => {
+    await api.removeTarget(engagementId, node.id);
+    await afterWrite();
+    await useApp.getState().refreshEngagements();
+    useEngage.getState().select([], {});
+    toast.ok(`Removed target ${entity.identifier}`);
+    close();
+  });
+  return (
+    <Dialog title="Remove target" subtitle={entity.identifier} onClose={close} busy={submit.busy}
+      footer={<><Button onClick={close} disabled={submit.busy}>Cancel</Button><Button variant="primary" busy={submit.busy} onClick={remove}>Remove target</Button></>}>
+      <div className="kit-stack">
+        <FormError error={submit.error} />
+        <p>This deletes <strong className="kit-mono">{entity.identifier}</strong> and every service, technology, endpoint, observation and finding recorded beneath it on the graph.</p>
+      </div>
+    </Dialog>
+  );
+}
+
 export function ActionDialog({ type, nodeId }: { type: string; nodeId: string }) {
   switch (type) {
     case "review-finding": return <ReviewFinding nodeId={nodeId} />;
@@ -778,6 +805,7 @@ export function ActionDialog({ type, nodeId }: { type: string; nodeId: string })
     case "review-evidence": return <ReviewEvidence nodeId={nodeId} />;
     case "relevance": return <Relevance nodeId={nodeId} />;
     case "discovery": return <Discovery nodeId={nodeId} />;
+    case "remove-target": return <RemoveTarget nodeId={nodeId} />;
     default: return null;
   }
 }

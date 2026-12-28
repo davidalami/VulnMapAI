@@ -39,8 +39,7 @@ export function NewEngagementDialog({ onCreated, onClose }: { onCreated: (id: st
     if (form.purpose.trim().length < 10) out.purpose = "Describe the purpose and authorization of the assessment (at least 10 characters).";
     if (!form.ownerId) out.ownerId = "Select an engagement owner.";
     const entries = splitIdentifiers(form.scope);
-    if (entries.length === 0) out.scope = "List at least one permitted asset (address, CIDR block, hostname or *.domain).";
-    else {
+    if (entries.length > 0) {
       const bad = entries.map(parseScopeEntry).filter((r) => !r.ok).map((r) => (r as { reason: string }).reason);
       if (bad.length) out.scope = bad.join(" ");
     }
@@ -66,7 +65,7 @@ export function NewEngagementDialog({ onCreated, onClose }: { onCreated: (id: st
   };
 
   return (
-    <Dialog title="New engagement" subtitle="Record what is being assessed, why, by whom and when. Permitted assets are recorded for reporting; any valid target may be added later." onClose={onClose} busy={submit.busy}
+    <Dialog title="New blank engagement" subtitle="Start with no targets on the graph. Permitted assets are optional and grow when you add or discover targets." onClose={onClose} busy={submit.busy}
       footer={<><Button onClick={onClose} disabled={submit.busy}>Cancel</Button><Button variant="primary" busy={submit.busy} onClick={create}>Create engagement</Button></>}>
       <form className="kit-stack" onSubmit={(e) => { e.preventDefault(); create(); }} noValidate>
         {submit.error && Object.keys(submit.fields).length === 0 ? <ErrorBanner error={submit.error} /> : null}
@@ -82,7 +81,7 @@ export function NewEngagementDialog({ onCreated, onClose }: { onCreated: (id: st
             </select>
           )}
         </Field>
-        <Field label="Permitted assets (scope)" error={errors.scope} hint="One per line or comma-separated: 192.0.2.0/24, 2001:db8::/32, host.example.test, *.example.test">
+        <Field label="Permitted assets (optional)" error={errors.scope} hint="Leave blank to start empty. You can also add targets later; each one is recorded here automatically.">
           {(p) => <textarea {...p} className="kit-textarea kit-mono" value={form.scope} onChange={(e) => set({ scope: e.target.value })} placeholder={"192.0.2.0/24\n*.example.test"} />}
         </Field>
         <div className="kit-row" style={{ alignItems: "flex-start" }}>
@@ -179,7 +178,7 @@ export function AddTargetDialog() {
     const parsed = parseIdentifier(input);
     if (!parsed.ok) return { input, ok: false, note: parsed.reason };
     const entry = matchScope(parsed.canonical, engagement.scope);
-    const scopeNote = entry ? `matches permitted asset ${entry}` : "not listed in permitted assets";
+    const scopeNote = entry ? `in scope (${entry})` : "will be recorded in permitted assets when added";
     return { input, ok: true, note: `${parsed.type.toUpperCase()} · ${scopeNote}` };
   }), [text, engagement.scope]);
   const valid = candidates.filter((c) => c.ok);
