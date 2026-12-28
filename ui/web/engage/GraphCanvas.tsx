@@ -210,7 +210,7 @@ export function GraphCanvas() {
           <Button variant="primary" icon="plus" onClick={() => useEngage.getState().openDialog({ type: "add-target" })}
             disabledReason={canAdd ? null : "Your role is not permitted to add targets."}>Add target</Button>
         }>
-          Add an IP address or hostname from the engagement&apos;s permitted assets. It becomes a root of the graph, and imported results expand beneath it.
+          Add an IP address or hostname. It becomes a root of the graph, and imported results expand beneath it.
         </EmptyState>
       </div>
     );

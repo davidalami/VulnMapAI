@@ -346,7 +346,7 @@ def _now(ctx):
 
 def add_assets(ctx, user, engagement_id, body):
     """
-    Adds targets to an engagement, refusing anything outside the permitted scope.
+    Adds targets to an engagement from operator-supplied identifiers.
 
     Args:
         ctx (Context): The store.
@@ -378,11 +378,6 @@ def add_assets(ctx, user, engagement_id, body):
                 results.append({'input': text, 'status': 'rejected', 'reason': parsed['reason']})
                 continue
             entry = match_scope(parsed['canonical'], tx.doc['meta']['scope'])
-            if entry is None:
-                results.append({'input': text, 'status': 'rejected',
-                                'reason': 'Outside the engagement\'s permitted assets. Update the scope '
-                                          'through an engagement change, not by adding the target.'})
-                continue
             key = 'asset|{}'.format(parsed['canonical'])
             existing_id = tx.doc['keys'].get(key)
             if existing_id:

@@ -7,8 +7,7 @@ This is the workspace's second network operation and its only active one. It is 
   module option, datastore key or command string can reach Metasploit;
 * the module path must be one the index already holds, so the workspace cannot launch a module
   nobody ranked and a typo does not become a launch attempt;
-* the target is re-checked against the engagement's permitted assets at the point of effect,
-  and a hostname is refused because it could resolve somewhere the engagement did not permit;
+* a hostname is refused because it could resolve somewhere unintended;
 * the run is recorded as evidence on the subject, and a session becomes a finding.
 
 The authorization is the operator's click. There is no command-line equivalent for this path,
@@ -20,7 +19,7 @@ from __future__ import annotations
 import threading
 
 from engage.core import get_doc, invalid, new_id, not_found, only_fields, require_permission
-from engage.identifiers import match_scope, parse_identifier
+from engage.identifiers import parse_identifier
 
 # A module that opens a session is the only proof of concept the workspace accepts.
 SESSION_OPENED = 'session-opened'
@@ -115,7 +114,7 @@ def _subject(doc, node_id):
 
 def _validate_request(doc, user, body):
     """
-    Validates a module run against the closed vocabulary, the index, and the engagement's scope.
+    Validates a module run against the closed vocabulary and the index.
 
     Args:
         doc (dict): Engagement document.
@@ -126,8 +125,7 @@ def _validate_request(doc, user, body):
         dict: The accepted request.
 
     Raises:
-        ApiError: 422 for an unknown field, a module outside the index, or a target outside the
-            engagement's permitted assets.
+        ApiError: 422 for an unknown field, a module outside the index, or an unusable target.
     """
     only_fields(body, ['nodeId', 'modulePath'])
     module_path = body.get('modulePath')
@@ -143,10 +141,6 @@ def _validate_request(doc, user, body):
                       {'field': 'modulePath'})
 
     entity, service, asset = _subject(doc, body.get('nodeId'))
-    # The target must still be inside the permitted assets, checked here rather than trusted.
-    if match_scope(asset['identifier'], doc['meta']['scope']) is None:
-        raise invalid('This target is outside the engagement\'s permitted assets.',
-                      {'field': 'nodeId'})
     parsed = parse_identifier(asset['identifier'])
     if not parsed['ok']:
         raise invalid('This target is not a usable address.', {'field': 'nodeId'})

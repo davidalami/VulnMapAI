@@ -1,4 +1,4 @@
-"""Bounded HTTP requests against in-scope targets, executed with curl.
+"""Bounded HTTP requests against target IPs, executed with curl.
 
 The chat agent names a closed vocabulary of methods and paths; this module builds the curl argv,
 never a shell string the model supplied. Outputs are truncated before they are returned to the model
@@ -11,7 +11,7 @@ import re
 import subprocess
 from typing import Dict, List, Optional
 
-from engage.identifiers import match_scope, parse_identifier
+from engage.identifiers import parse_identifier
 from constants import EngageChatConstants
 
 _ALLOWED_METHODS = frozenset({'GET', 'HEAD', 'POST', 'OPTIONS'})
@@ -63,7 +63,7 @@ def _validate_headers(headers: Optional[List[Dict[str, str]]]) -> List[str]:
 
 def _build_url(host: str, port: int, tls: bool, path: str) -> str:
     """
-    Builds an http(s) URL for one in-scope target.
+    Builds an http(s) URL for one target.
 
     Args:
         host (str): IP address.
@@ -80,14 +80,13 @@ def _build_url(host: str, port: int, tls: bool, path: str) -> str:
     return '{}://{}:{}{}'.format(scheme, host, port, path)
 
 
-def http_request(scope, host: str, port: int, tls: bool = False, method: str = 'GET',
+def http_request(host: str, port: int, tls: bool = False, method: str = 'GET',
                  path: str = '/', headers=None, body: Optional[str] = None,
                  runner=None) -> Dict[str, object]:
     """
-    Runs one bounded HTTP request against an in-scope IP.
+    Runs one bounded HTTP request against a target IP.
 
     Args:
-        scope (list): Permitted CIDRs and IPs for the engagement.
         host (str): Target IP.
         port (int): TCP port.
         tls (bool): Use HTTPS when true.
@@ -104,11 +103,9 @@ def http_request(scope, host: str, port: int, tls: bool = False, method: str = '
     Raises:
         HttpProbeRefused: When the target or request is not allowed.
     """
-    if match_scope(host, scope) is None:
-        raise HttpProbeRefused('{} is outside the engagement permitted assets.'.format(host))
     parsed = parse_identifier(host)
     if not parsed['ok'] or parsed['type'] == 'hostname':
-        raise HttpProbeRefused('The target must be an IP address in scope.')
+        raise HttpProbeRefused('The target must be an IP address.')
     if not isinstance(port, int) or not 1 <= port <= 65535:
         raise HttpProbeRefused('port must be between 1 and 65535.')
     method = (method or 'GET').upper()

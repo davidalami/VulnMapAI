@@ -191,17 +191,17 @@ def test_engagement_creation_rejects_missing_or_invalid_metadata_with_field_feed
     _raises(lambda: create_engagement(ctx, _user(ctx, 'usr_remediation'), {}), 403)
 
 
-def test_targets_valid_in_scope_identifiers_become_roots_duplicates_reconcile_out_of_scope_refused(store):
+def test_valid_identifiers_become_roots_duplicates_reconcile_invalid_refused(store):
     ctx, engagement_id = store
     before = _totals(ctx, engagement_id)
     result = add_assets(ctx, _user(ctx, 'usr_operator'), engagement_id, {
         'identifiers': ['192.0.2.78', '192.0.2.10', '203.0.113.9', 'not valid!', 'NEW.example.test']})
     assert [item['status'] for item in result['results']] == \
-        ['created', 'duplicate', 'rejected', 'rejected', 'created']
+        ['created', 'duplicate', 'created', 'rejected', 'created']
     doc = ctx.db['engagements'][engagement_id]
     assert result['results'][1]['nodeId'] == doc['nodeByEntity'][doc['keys']['asset|192.0.2.10']]
     assert result['results'][4]['identifier'] == 'new.example.test'
-    assert _totals(ctx, engagement_id)['nodes'] == before['nodes'] + 2
+    assert _totals(ctx, engagement_id)['nodes'] == before['nodes'] + 3
 
 
 # ---------------------------------------------------------------- importers and ingestion
@@ -239,16 +239,14 @@ def test_ffuf_importer_never_imports_the_commandline_field():
     assert any('commandline' in warning for warning in out['warnings'])
 
 
-def test_import_new_results_add_linked_entities_and_out_of_scope_hosts_are_skipped(store):
+def test_import_new_results_add_linked_entities_including_hosts_beyond_permitted_assets(store):
     ctx, engagement_id = store
     before = _totals(ctx, engagement_id)
     job = _import(ctx, engagement_id, 'nmap-192.0.2.20.xml')
     assert job['status'] == 'complete'
     assert job['partial'] is True
-    assert any('203.0.113.50' in item['record'] and 'outside' in item['reason']
-               for item in job['unsupported'])
     doc = ctx.db['engagements'][engagement_id]
-    assert 'asset|203.0.113.50' not in doc['keys'], 'an out-of-scope host never becomes an asset'
+    assert 'asset|203.0.113.50' in doc['keys'], 'hosts from an import are added even when not listed as permitted assets'
     assert job['committedRevision'] == before['revision'] + 1, \
         'one atomic revision for the whole change set'
     asset = doc['entities'][doc['keys']['asset|192.0.2.20']]

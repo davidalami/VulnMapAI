@@ -55,8 +55,9 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
 `engage/` package. It reads finished run directories and never starts a scan by itself.
 
 - A run becomes an engagement through `Engage → From scan run…`, or by posting `runId` to
-  `POST /api/engagements/<id>/imports`. The engagement's permitted assets are the run's
-  recorded targets.
+  `POST /api/engagements/<id>/imports`. Permitted assets are recorded from the run's targets (or
+  entered when the engagement is created) for reporting and labeling; they do not gate which
+  targets may be added, imported, or acted on.
 - `engage/run_adapter.py` maps a run onto the same normalized records the importers use, so a
   real scan is reconciled exactly like an imported artifact. Advisories become **potential**
   findings; never report one as confirmed without evidence or a reviewer decision.
@@ -81,9 +82,9 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
   positions.
 - Two workspace operations touch the network, and both are closed vocabularies rather than
  command runners: `engage/discovery.py` (an nmap discovery run) and `engage/execution.py`
- (one Metasploit module the operator names). Each re-checks the target against the
- engagement's permitted assets at the point of effect and refuses a hostname. A module run
- records evidence always, and records a finding only when a session actually opens.
+ (one Metasploit module the operator names). Both refuse a hostname for discovery or module
+ runs because a name could resolve somewhere unintended. A module run records evidence always,
+ and records a finding only when a session actually opens.
 - The inspector's **Chat** tab (`engage/chat.py`, after **Notes**) answers questions about the
  selected node with the configured `LLM_URL` model, and can act through a closed tool catalog
  (`engage/agent_tools.py`, `engage/agent_loop.py`). The model is given **native OpenAI function
@@ -91,8 +92,7 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
  command. Tools are read (`find_nodes`, `read_node`, `read_evidence`, `list_findings`,
  `read_history`, `engagement_summary`, `list_modules`, `lookup_advisories`) and network
  (`http_request` via curl, `nmap_script` over `ScannerConstants.FOLLOWUP_CHECKS`, `nmap_discover`,
- `msf_run_module`). `engage/agent_policy.py` maps each tool to a permission, and every network tool
- re-checks the target against the engagement's permitted assets at execution time. There is still no
+ `msf_run_module`). `engage/agent_policy.py` maps each tool to a permission. There is still no
  shell route and no free-form command, flag or module-option string.
 - `advising/llm.py::LLMClient.complete_message` returns the whole assistant message so `tool_calls`
   survive; `complete` is the text-only wrapper the scan path uses.

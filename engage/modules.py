@@ -155,6 +155,6 @@ MATCH_NOTE = ('Modules are matched by product name in their name and description
               'local heuristic. "Version confirmed" means the discovered version text appears in '
               'the module, which is a reference — not a test that the target is exploitable. '
               'Recording one is a reference; running one is your authorization, and the server '
-              're-checks the target against this engagement\'s scope before it launches.')
+              'checks permissions before it launches.')
 
 NO_PRODUCT = 'No product has been observed for this entity, so no module can be matched to it.'

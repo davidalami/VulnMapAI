@@ -66,7 +66,7 @@ export function NewEngagementDialog({ onCreated, onClose }: { onCreated: (id: st
   };
 
   return (
-    <Dialog title="New engagement" subtitle="Record what is being assessed, why, by whom and when. Targets can only be added inside the permitted assets." onClose={onClose} busy={submit.busy}
+    <Dialog title="New engagement" subtitle="Record what is being assessed, why, by whom and when. Permitted assets are recorded for reporting; any valid target may be added later." onClose={onClose} busy={submit.busy}
       footer={<><Button onClick={onClose} disabled={submit.busy}>Cancel</Button><Button variant="primary" busy={submit.busy} onClick={create}>Create engagement</Button></>}>
       <form className="kit-stack" onSubmit={(e) => { e.preventDefault(); create(); }} noValidate>
         {submit.error && Object.keys(submit.fields).length === 0 ? <ErrorBanner error={submit.error} /> : null}
@@ -133,7 +133,7 @@ export function AdoptRunDialog({ onCreated, onClose }: { onCreated: (id: string)
 
   return (
     <Dialog title="Engagement from a scan run" width={680} onClose={onClose} busy={submit.busy}
-      subtitle="The engagement's permitted assets are the targets the run recorded. Nothing outside them can be added."
+      subtitle="Permitted assets are initialized from the run's recorded targets. You can add other targets on the graph afterward."
       footer={<><Button onClick={onClose} disabled={submit.busy}>Cancel</Button><Button variant="primary" busy={submit.busy} disabled={!run || purpose.trim().length < 10} onClick={create}>Create and import</Button></>}>
       <form className="kit-stack" onSubmit={(e) => { e.preventDefault(); create(); }} noValidate>
         {submit.error ? <ErrorBanner error={submit.error} /> : null}
@@ -179,7 +179,8 @@ export function AddTargetDialog() {
     const parsed = parseIdentifier(input);
     if (!parsed.ok) return { input, ok: false, note: parsed.reason };
     const entry = matchScope(parsed.canonical, engagement.scope);
-    return entry ? { input, ok: true, note: `${parsed.type.toUpperCase()} · in scope (${entry})` } : { input, ok: false, note: "Outside the engagement's permitted assets" };
+    const scopeNote = entry ? `matches permitted asset ${entry}` : "not listed in permitted assets";
+    return { input, ok: true, note: `${parsed.type.toUpperCase()} · ${scopeNote}` };
   }), [text, engagement.scope]);
   const valid = candidates.filter((c) => c.ok);
 
@@ -194,7 +195,7 @@ export function AddTargetDialog() {
   });
 
   return (
-    <Dialog title="Add target" subtitle={`Targets become graph roots. Permitted assets: ${engagement.scope.join(", ")}`} onClose={close} busy={submit.busy}
+    <Dialog title="Add target" subtitle="Targets become graph roots. Recorded permitted assets are for reference only." onClose={close} busy={submit.busy}
       footer={results
         ? <Button variant="primary" onClick={close}>Done</Button>
         : <><Button onClick={close}>Cancel</Button><Button variant="primary" busy={submit.busy} disabled={valid.length === 0} onClick={add}>Add {valid.length ? plural(valid.length, "target") : "target"}</Button></>}>

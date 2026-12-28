@@ -4,7 +4,7 @@ This is the one operation in the workspace that touches the network, so it is bu
 as the rest of VulnMapAI's active features: the operator's choice is parsed into a closed
 vocabulary, re-checked against policy at the point of effect, and executed by the same two-pass
 scanner the command line uses. Nothing here accepts a command string, a raw nmap flag, or a
-target outside the engagement's permitted assets.
+arbitrary scan target from the model.
 
 What it does *not* do is exploit anything. The run finds open ports, then detects versions and
 runs the discovery script category — the same passes `main.py --scope` runs. It writes a normal
@@ -17,7 +17,7 @@ from __future__ import annotations
 import threading
 
 from engage.core import get_doc, invalid, new_id, not_found, only_fields, require_permission
-from engage.identifiers import match_scope, parse_identifier
+from engage.identifiers import parse_identifier
 from orchestration.run_store import create_scan_run
 
 # Bounds the operator cannot exceed, whatever they ask for.
@@ -63,7 +63,7 @@ def discovery_capabilities():
 
 def _validate_request(doc, user, body):
     """
-    Validates a discovery request against the engagement's scope and the closed vocabulary.
+    Validates a discovery request against the closed vocabulary.
 
     Args:
         doc (dict): Engagement document.
@@ -86,10 +86,6 @@ def _validate_request(doc, user, body):
     entity = doc['entities'][node['entityId']]
     if entity['kind'] != 'asset':
         raise invalid('Discovery runs against a target, not a {}.'.format(entity['kind']),
-                      {'field': 'nodeId'})
-    # The target must still be inside the permitted assets, checked here rather than trusted.
-    if match_scope(entity['identifier'], doc['meta']['scope']) is None:
-        raise invalid('This target is outside the engagement\'s permitted assets.',
                       {'field': 'nodeId'})
     parsed = parse_identifier(entity['identifier'])
     if not parsed['ok']:

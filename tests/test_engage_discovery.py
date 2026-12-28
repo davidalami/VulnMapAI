@@ -1,7 +1,6 @@
 """Tests for approved discovery: the one workspace operation that touches the network.
 
-The policy is the point. These check that a request is parsed into a closed vocabulary, that the
-target is re-checked against the engagement's scope at the point of effect, and that a scan which
+The policy is the point. These check that a request is parsed into a closed vocabulary and that a scan which
 fails or finds nothing leaves the engagement usable.
 """
 

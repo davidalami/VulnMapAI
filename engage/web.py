@@ -214,8 +214,7 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def capabilities():
         payload = {
             # Discovery is the one operation that touches the network passively, and a module run
-            # is the one that acts on it. Both take a closed set of settings, and both re-check
-            # the target against the engagement's scope at the point of effect.
+            # is the one that acts on it. Both take a closed set of settings and check permissions.
             'maxArtifactBytes': evidence_service.MAX_ARTIFACT_BYTES,
             'mock': False,
             'scanRuns': True,
