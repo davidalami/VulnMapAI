@@ -606,13 +606,16 @@ def test_an_unknown_run_is_not_found(run_client):
     assert response.status_code == 404
 
 
-def test_a_run_outside_the_engagement_scope_imports_nothing(run_client):
+def test_a_run_whose_targets_do_not_overlap_recorded_permitted_assets_still_imports(run_client):
     _as(run_client, 'usr_operator')
     engagement_id = _engagement(run_client, scope=('198.51.100.0/24',))
     job = run_client.post('/api/engagements/{}/imports'.format(engagement_id),
                           json={'runId': '20260101T000000000000Z'}).get_json()
-    assert job['counts']['add'] == 0
-    assert any('outside' in item['reason'] for item in job['unsupported'])
+    assert job['counts']['add'] > 0
+    run_client.post('/api/engagements/{}/imports/{}/commit'.format(engagement_id, job['id']), json={})
+    graph = run_client.get('/api/engagements/{}/graph'.format(engagement_id)).get_json()
+    assert any(node['entityKind'] == 'asset' and node['entity']['identifier'] == '192.0.2.10'
+               for node in graph['nodes'])
 
 
 def test_scanning_cannot_be_started_from_the_workspace(run_client):

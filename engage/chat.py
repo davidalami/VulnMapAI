@@ -1,13 +1,13 @@
 """Discuss one node with the configured model, grounded in the engagement's committed record.
 
 The chat tab answers questions about the node the operator has open and may run closed-vocabulary
-tools on the operator's behalf: read the graph, curl an in-scope URL, run an allowlisted nmap
+tools on the operator's behalf: read the graph, curl a target URL, run an allowlisted nmap
 script, start approved discovery, or launch one indexed Metasploit module when the role permits.
 
 * the seed context is assembled here from the committed document, never from the request body;
 * tool calls are parsed from JSON replies and executed here — not as shell, not as free-form nmap;
 * evidence text in read tools follows the same access rules as the UI;
-* network tools re-check permitted assets at execution time.
+* network tools are permission-checked at execution time.
 """
 
 from __future__ import annotations

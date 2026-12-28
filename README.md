@@ -199,8 +199,8 @@ route answers 503 only if `ui/web/index.html` itself is missing, which it is not
 
 Open `http://localhost:1337/engage`, choose **Engagements → From scan run…**, and pick a run. The
 services, observations, ranked Metasploit candidates and advisories from that run appear as a
-graph. The engagement's permitted assets are the targets the run recorded, so nothing outside the
-scanned scope can be added.
+graph. Permitted assets are initialized from the run's recorded targets for labeling and reports;
+you can add or import other targets on the graph afterward.
 
 ### What you can do from the GUI
 
@@ -230,9 +230,8 @@ tracked.
 
 Two workspace operations touch the network, and neither accepts a command. Approved discovery takes
 a port count and two flags; a module run takes a node and one module path already in the local
-index. The server re-checks the target against the engagement's permitted assets at the point of
-effect and refuses a hostname, which could resolve somewhere the engagement did not permit. There
-is no command or shell route.
+index. Discovery and module runs refuse a hostname, which could resolve somewhere unintended.
+There is no command or shell route.
 
 The Chat tab is not a third: it is a read. Its request is one question plus the turns the client is
 showing, the context comes from the committed document, and the reply is only ever rendered text.

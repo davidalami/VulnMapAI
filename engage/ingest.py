@@ -69,8 +69,6 @@ def reconcile(tx, normalized, import_id, artifact_evidence_id=None, resolutions=
     plan = {}
     conflicts = []
     unsupported = []
-    skipped_assets = {}
-
     def note(action, kind, label, key, detail=None):
         existing = plan.get(key)
         if existing is None or PLAN_RANK[action] > PLAN_RANK[existing['action']]:
@@ -91,16 +89,13 @@ def reconcile(tx, normalized, import_id, artifact_evidence_id=None, resolutions=
         asset = doc['entities'].get(doc['keys'].get(key))
         if asset is None:
             entry = match_scope(parsed['canonical'], doc['meta']['scope'])
-            if entry is None:
-                skipped_assets[parsed['canonical']] = skipped_assets.get(parsed['canonical'], 0) + 1
-                return None
             asset = create_entity(tx, 'asset', {
                 'identifier': parsed['canonical'], 'identifierType': parsed['type'],
                 'displayName': parsed['canonical'], 'scopeEntry': entry, 'addedVia': 'import',
                 'lastObservedAt': None,
             })
             doc['keys'][key] = asset['id']
-            note('add', 'asset', asset['identifier'], key, 'in-scope asset not yet a target')
+            note('add', 'asset', asset['identifier'], key, 'asset not yet a target')
         else:
             note('unchanged', 'asset', asset['identifier'], key)
         observed = record.get('observedAt')
@@ -374,11 +369,6 @@ def reconcile(tx, normalized, import_id, artifact_evidence_id=None, resolutions=
         else:
             unsupported.append({'record': str(kind), 'reason': 'unsupported record type'})
 
-    for identifier, count in skipped_assets.items():
-        unsupported.append({
-            'record': '{} record{} for {}'.format(count, '' if count == 1 else 's', identifier),
-            'reason': "outside the engagement's permitted assets — skipped",
-        })
     items = list(plan.values())
     counts = {'add': 0, 'update': 0, 'unchanged': 0, 'conflict': 0}
     for item in items:

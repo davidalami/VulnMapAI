@@ -402,7 +402,6 @@ NMAP_IMPORTER = {
         'Only open ports are imported; closed and filtered ports are counted in a warning.',
         'NSE script output is recorded as an observation. It is never converted into a finding automatically.',
         'OS detection, traceroute and timing data are not imported.',
-        "Hosts outside the engagement's permitted assets are skipped.",
     ],
     'detect': lambda text: re.search(r'<nmaprun[\s>]', text[:4000]) is not None,
     'parse': _parse_nmap,
@@ -492,7 +491,6 @@ FFUF_IMPORTER = {
     'limitations': [
         'Each result becomes a recorded endpoint (method, path, status, length). Response bodies are not part of this format.',
         'The commandline and request header configuration are deliberately not imported, since they can contain secrets.',
-        "Results for hosts outside the engagement's permitted assets are skipped.",
         'At most 2000 results are read from one file.',
     ],
     'detect': lambda text: re.search(r'"results"\s*:', text) is not None

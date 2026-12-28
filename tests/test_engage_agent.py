@@ -230,12 +230,13 @@ def test_a_remediation_owner_cannot_run_a_module(store):
 # ---------------------------------------------------------------- scope
 
 
-def test_an_out_of_scope_http_target_is_refused(store):
+def test_an_http_request_accepts_an_ip_not_listed_as_a_permitted_asset(store):
     ctx, engagement_id = store
     node_id = _node(ctx, engagement_id, 'asset')
-    agent = AgentRunContext(ctx, _user(ctx, 'usr_operator'), engagement_id, node_id)
+    agent = AgentRunContext(ctx, _user(ctx, 'usr_operator'), engagement_id, node_id,
+                            AgentInjectables(http_runner=lambda _a, _b: (0, b'HTTP/1.1 200 OK\n\n', b'')))
     result = execute_tool(agent, 'http_request', {'host': '10.0.0.1', 'port': 80})
-    assert result.get('refused'), 'a target outside the permitted assets must be refused'
+    assert result.get('statusCode') == 200
 
 
 def test_a_hostname_is_refused_as_a_network_target(store):

@@ -1,6 +1,6 @@
 """Closed-vocabulary tools the chat agent may call.
 
-Each handler validates arguments, re-checks scope at execution time, and returns a JSON-serializable
+Each handler validates arguments and returns a JSON-serializable
 dict. Nothing here accepts a shell command or raw nmap flags from the model.
 """
 
@@ -17,7 +17,7 @@ from engage.chat import build_node_context, _evidence_excerpt, _owning_asset
 from engage.core import ApiError, get_doc, not_found
 from engage.graph import engagement_summary
 from engage.http_probe import HttpProbeRefused, http_request
-from engage.identifiers import match_scope, parse_identifier
+from engage.identifiers import parse_identifier
 
 
 @dataclass
@@ -50,7 +50,7 @@ appears in the record or in a tool result.
 Read tools touch nothing: find_nodes, read_node, read_evidence, list_findings, read_history,
 engagement_summary, list_modules, lookup_advisories.
 
-Network tools act on the target and are permission-checked and scope-checked when they run:
+Network tools act on the target and are permission-checked when they run:
 http_request (curl), nmap_script, nmap_discover, msf_run_module.
 
 nmap_script check must be one of: {}.
@@ -157,11 +157,10 @@ def tool_schemas():
                                   ['nodeId'])}},
         {'type': 'function', 'function': {
             'name': 'http_request',
-            'description': 'Send one bounded HTTP request with curl to an in-scope address. Use it '
-                           'to confirm what a web service returns. Only IPs inside the engagement '
-                           'are accepted.',
+            'description': 'Send one bounded HTTP request with curl to a target IP. Use it '
+                           'to confirm what a web service returns. Hostnames are not accepted.',
             'parameters': _object({
-                'host': _string('Target IP address, inside the engagement scope.'),
+                'host': _string('Target IP address.'),
                 'port': _integer('Target TCP port.', 1, 65535),
                 'tls': {'type': 'boolean', 'description': 'Use HTTPS.'},
                 'method': _string('HTTP method.', ['GET', 'HEAD', 'POST', 'OPTIONS']),
@@ -177,10 +176,9 @@ def tool_schemas():
         {'type': 'function', 'function': {
             'name': 'nmap_script',
             'description': 'Run one allowlisted nmap script against a service already observed on '
-                           'an in-scope address. The script is chosen by name; no nmap flags are '
-                           'accepted.',
+                           'a target IP. The script is chosen by name; no nmap flags are accepted.',
             'parameters': _object({
-                'host': _string('Target IP address, inside the engagement scope.'),
+                'host': _string('Target IP address.'),
                 'port': _integer('Target TCP port.', 1, 65535),
                 'check': _string('Allowlisted script name.',
                                  sorted(ScannerConstants.FOLLOWUP_CHECKS)),
@@ -215,13 +213,10 @@ def _cap(text: str) -> str:
     return text if len(text) <= limit else text[:limit] + '\n… [truncated]'
 
 
-def _require_scope(agent: AgentRunContext, host: str):
-    doc = _doc(agent)
-    if match_scope(host, doc['meta']['scope']) is None:
-        raise ValueError('{} is outside permitted assets.'.format(host))
+def _require_ip(host: str):
     parsed = parse_identifier(host)
     if not parsed['ok'] or parsed['type'] == 'hostname':
-        raise ValueError('Target must be an IP address in scope.')
+        raise ValueError('Target must be an IP address.')
 
 
 def _service_at(agent: AgentRunContext, host: str, port: int, protocol: str = 'tcp'):
@@ -400,10 +395,9 @@ def tool_http_request(agent: AgentRunContext, args: Dict[str, Any]) -> Dict[str,
     port = args.get('port')
     if not isinstance(host, str) or port is None:
         raise ValueError('host and port are required.')
-    doc = _doc(agent)
     try:
         result = http_request(
-            doc['meta']['scope'], host, int(port),
+            host, int(port),
             tls=bool(args.get('tls', False)),
             method=args.get('method') or 'GET',
             path=args.get('path') or '/',
@@ -424,7 +418,7 @@ def tool_nmap_script(agent: AgentRunContext, args: Dict[str, Any]) -> Dict[str, 
     protocol = args.get('protocol') or 'tcp'
     if not all(isinstance(item, str) for item in (host, check, service)) or port is None:
         raise ValueError('host, port, check, and service are required.')
-    _require_scope(agent, host)
+    _require_ip(host)
     if check not in ScannerConstants.FOLLOWUP_CHECKS:
         return {'refused': ScannerConstants.UNKNOWN_CHECK.format(check=check)}
 
