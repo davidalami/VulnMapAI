@@ -7,6 +7,9 @@ a node is the truth; a node only carries the label and revision the canvas draws
 from __future__ import annotations
 
 from engage.contracts import ENTITY_ID_PREFIX, RELATIONSHIP_SCHEMA, is_relationship_allowed
+
+# Kinds the canvas draws; removal follows this spine rather than cross-link edges.
+_CANVAS_KINDS = frozenset(('asset', 'service', 'technology', 'endpoint'))
 from engage.core import (
     can, check_revision, commit, empty_engagement_doc, forbidden, get_doc, has_grant, invalid,
     iso_date, new_id, not_found, only_fields, require_permission, str_field,
@@ -208,48 +211,117 @@ def ensure_permitted_asset(tx, canonical):
     return scope_value
 
 
-def _subtree_nodes(doc, root_node_id):
+def _canvas_spine_nodes(doc, root_node_id):
     """
-    Collects every graph node connected to one root through any edge.
+    Collects canvas nodes below one target by following structural hierarchy edges.
+
+    Cross-links such as evidence ``describes`` are ignored so a shared evidence item
+    cannot pull removal into another target's graph.
 
     Args:
         doc (dict): Engagement document.
-        root_node_id (str): Root node identifier.
+        root_node_id (str): The target's node identifier.
 
     Returns:
-        set: Node ids in the subtree.
+        set: Canvas node ids owned by this target's branch.
     """
-    seen = set()
+    nodes = doc['nodes']
+    if root_node_id not in nodes:
+        return set()
+    seen = {root_node_id}
     queue = [root_node_id]
     while queue:
         node_id = queue.pop()
-        if node_id in seen or node_id not in doc['nodes']:
-            continue
-        seen.add(node_id)
         for edge in doc['edges'].values():
-            if edge['sourceNodeId'] == node_id and edge['targetNodeId'] not in seen:
-                queue.append(edge['targetNodeId'])
-            if edge['targetNodeId'] == node_id and edge['sourceNodeId'] not in seen:
-                queue.append(edge['sourceNodeId'])
+            source_id, target_id = edge['sourceNodeId'], edge['targetNodeId']
+            source = nodes.get(source_id)
+            target = nodes.get(target_id)
+            if source is None or target is None:
+                continue
+            if source['entityKind'] not in _CANVAS_KINDS or target['entityKind'] not in _CANVAS_KINDS:
+                continue
+            rule = RELATIONSHIP_SCHEMA.get(edge['relationship'])
+            if rule is None:
+                continue
+            forward = rule[3] != 'reverse'
+            parent_id = source_id if forward else target_id
+            child_id = target_id if forward else source_id
+            if parent_id == node_id and child_id not in seen:
+                seen.add(child_id)
+                queue.append(child_id)
     return seen
 
 
-def _purge_nodes(tx, node_ids):
+def _entities_owned_by_asset(doc, asset_entity_id, spine_node_ids):
     """
-    Removes nodes, their entities, incident edges, notes and lookup keys.
+    Lists every domain record that belongs to one target, including node-less observations.
+
+    Args:
+        doc (dict): Engagement document.
+        asset_entity_id (str): The asset entity identifier.
+        spine_node_ids (set): Canvas nodes in the target's structural branch.
+
+    Returns:
+        set: Entity identifiers to delete.
+    """
+    entity_ids = {asset_entity_id}
+    for node_id in spine_node_ids:
+        node = doc['nodes'].get(node_id)
+        if node:
+            entity_ids.add(node['entityId'])
+    for entity in doc['entities'].values():
+        if entity.get('assetId') == asset_entity_id:
+            entity_ids.add(entity['id'])
+    finding_ids = {eid for eid in entity_ids
+                   if doc['entities'].get(eid, {}).get('kind') == 'finding'}
+    nodes = doc['nodes']
+    for edge in doc['edges'].values():
+        if edge['relationship'] != 'addressed-by':
+            continue
+        source = nodes.get(edge['sourceNodeId'])
+        target = nodes.get(edge['targetNodeId'])
+        if source and source['entityId'] in finding_ids:
+            entity_ids.add(target['entityId'])
+        if target and target['entityId'] in finding_ids:
+            entity_ids.add(source['entityId'])
+    for entity in doc['entities'].values():
+        if entity['kind'] != 'evidence':
+            continue
+        evidence_node = doc['nodeByEntity'].get(entity['id'])
+        if evidence_node is None:
+            continue
+        linked = set()
+        for edge in doc['edges'].values():
+            other_node = None
+            if edge['sourceNodeId'] == evidence_node:
+                other_node = edge['targetNodeId']
+            elif edge['targetNodeId'] == evidence_node:
+                other_node = edge['sourceNodeId']
+            if other_node is None:
+                continue
+            other = nodes.get(other_node)
+            if other:
+                linked.add(other['entityId'])
+        if linked and linked <= entity_ids:
+            entity_ids.add(entity['id'])
+    return entity_ids
+
+
+def _purge_asset(tx, node_ids, entity_ids):
+    """
+    Removes owned nodes and entities, incident edges, notes, lookup keys and artifacts.
+
+    Edges touching a removed node are always dropped. Evidence that also describes another
+    target is kept when it is not wholly owned by this asset.
 
     Args:
         tx (Transaction): Open transaction.
-        node_ids (set): Node identifiers to delete.
+        node_ids (set): Graph node identifiers to delete.
+        entity_ids (set): Domain records to delete.
 
     Returns:
         set: Removed entity identifiers.
     """
-    entity_ids = set()
-    for node_id in node_ids:
-        node = tx.doc['nodes'].get(node_id)
-        if node:
-            entity_ids.add(node['entityId'])
     edge_ids = [edge_id for edge_id, edge in tx.doc['edges'].items()
                 if edge['sourceNodeId'] in node_ids or edge['targetNodeId'] in node_ids]
     for edge_id in edge_ids:
@@ -260,6 +332,8 @@ def _purge_nodes(tx, node_ids):
     for note_id in note_ids:
         tx.doc['notes'].pop(note_id)
     for entity_id in entity_ids:
+        if tx.doc['entities'].get(entity_id, {}).get('kind') == 'evidence':
+            tx.doc['artifacts'].pop(entity_id, None)
         tx.doc['entities'].pop(entity_id, None)
         tx.doc['nodeByEntity'].pop(entity_id, None)
     for node_id in node_ids:
@@ -515,8 +589,10 @@ def remove_asset(ctx, user, engagement_id, node_id):
         raise invalid('Only a target node can be removed here.', {'field': 'nodeId'})
 
     def mutator(tx):
-        subtree = _subtree_nodes(tx.doc, node_id)
-        entity_ids = _purge_nodes(tx, subtree)
+        spine = _canvas_spine_nodes(tx.doc, node_id)
+        entity_ids = _entities_owned_by_asset(tx.doc, entity['id'], spine)
+        node_ids = {nid for nid, item in tx.doc['nodes'].items() if item['entityId'] in entity_ids}
+        entity_ids = _purge_asset(tx, node_ids, entity_ids)
         identifier = entity['identifier']
         tx.log('asset.remove', 'Removed target {}'.format(identifier),
                {'entityId': entity['id'], 'nodeId': node_id})

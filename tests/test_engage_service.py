@@ -9,7 +9,8 @@ import json
 import pytest
 
 from engage.core import ApiError, Context, get_user
-from engage.evidence import add_evidence, read_evidence_content, update_evidence
+from engage.evidence import add_evidence, link_existing_evidence, read_evidence_content, update_evidence
+from engage.reports import export_engagement
 from engage.findings import assign_remediation, review_finding, update_finding, update_remediation
 from engage.graph import add_assets, add_edge, create_engagement, remove_asset
 from engage.importers.builtin import IMPORTERS
@@ -220,14 +221,40 @@ def test_adding_a_target_records_it_as_a_permitted_asset(store):
 
 def test_removing_a_target_deletes_its_subtree(store):
     ctx, engagement_id = store
-    node_id = ctx.db['engagements'][engagement_id]['nodeByEntity'][
-        ctx.db['engagements'][engagement_id]['keys']['asset|192.0.2.10']]
-    before_entities = len(ctx.db['engagements'][engagement_id]['entities'])
+    doc_before = ctx.db['engagements'][engagement_id]
+    node_id = doc_before['nodeByEntity'][doc_before['keys']['asset|192.0.2.10']]
+    before_entities = len(doc_before['entities'])
+    orphan_asset_id = doc_before['keys']['asset|192.0.2.10']
     result = remove_asset(ctx, _user(ctx, 'usr_operator'), engagement_id, node_id)
     doc = ctx.db['engagements'][engagement_id]
     assert result['removedNodeId'] == node_id
     assert 'asset|192.0.2.10' not in doc['keys']
     assert len(doc['entities']) < before_entities
+    assert not any(item.get('assetId') == orphan_asset_id for item in doc['entities'].values())
+    exported = json.loads(export_engagement(ctx, _user(ctx, 'usr_operator'), engagement_id, 'json')['body'])
+    assert not any(item.get('assetId') == orphan_asset_id for item in exported['entities'])
+
+
+def test_removing_a_target_leaves_shared_evidence_on_other_targets(store):
+    ctx, engagement_id = store
+    operator = _user(ctx, 'usr_operator')
+    doc = ctx.db['engagements'][engagement_id]
+    asset_a = doc['nodeByEntity'][doc['keys']['asset|192.0.2.10']]
+    asset_b = doc['nodeByEntity'][doc['keys']['asset|192.0.2.20']]
+    evidence_id = next(
+        eid for eid, item in doc['entities'].items()
+        if item['kind'] == 'evidence' and item['title'] == 'Index page excerpt')
+    evidence_node = doc['nodeByEntity'][evidence_id]
+    link_existing_evidence(ctx, operator, engagement_id, evidence_id,
+                           {'nodeId': asset_b, 'relationship': 'describes'})
+    remove_asset(ctx, operator, engagement_id, asset_a)
+    doc = ctx.db['engagements'][engagement_id]
+    assert doc['entities'].get(evidence_id) is not None
+    assert asset_b in doc['nodes']
+    still_linked = any(
+        edge['sourceNodeId'] == evidence_node or edge['targetNodeId'] == evidence_node
+        for edge in doc['edges'].values())
+    assert still_linked
 
 
 def test_valid_identifiers_become_roots_duplicates_reconcile_invalid_refused(store):
