@@ -293,12 +293,20 @@ class Context:
         self._lock = threading.RLock()
         self._save_timer = None
         self._timers = set()
+        # Set when the saved database could not be used. `storage_notice` is shown to the operator;
+        # `saves_blocked` is set only when the unusable file could not be moved out of the way.
+        self.storage_notice = ''
+        self.saves_blocked = False
 
     # -- persistence
 
     def load(self):
         """
         Reads the database file when it exists and is readable.
+
+        A file that exists but cannot be used is moved aside rather than left in place: the
+        workspace starts empty, and its first save would otherwise replace every engagement the
+        file still holds.
 
         Returns:
             bool: True when a database was loaded.
@@ -312,10 +320,36 @@ class Context:
                 self.db = {'version': 1, 'users': [dict(user) for user in USERS],
                            'engagements': parsed['engagements']}
                 return True
+            problem = 'it is not a version 1 workspace database'
         except (OSError, ValueError) as error:
-            self.stats['storageErrors'] += 1
-            print('[engage] could not read {}: {}'.format(self.data_file, error))
+            problem = str(error)
+        self.stats['storageErrors'] += 1
+        print('[engage] could not read {}: {}'.format(self.data_file, problem))
+        self._set_aside_database()
         return False
+
+    def _set_aside_database(self):
+        """
+        Renames an unusable database to a dated backup, or blocks saving when it cannot.
+
+        Saving stays blocked in the second case because a write would destroy the only copy.
+        """
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        backup = '{}.corrupt-{}'.format(self.data_file, stamp)
+        try:
+            os.rename(self.data_file, backup)
+        except OSError as error:
+            self.saves_blocked = True
+            self.storage_notice = (
+                'The saved workspace could not be read or moved aside, so it opened empty and changes '
+                'are not being saved. Fix or move {}, then restart.'.format(
+                    os.path.basename(self.data_file)))
+            print('[engage] could not move {} aside: {}'.format(self.data_file, error))
+            return
+        self.storage_notice = (
+            'The saved workspace could not be read, so it opened empty. The original file was kept '
+            'as {}.'.format(os.path.basename(backup)))
+        print('[engage] kept the unreadable database as {}'.format(backup))
 
     def save_now(self):
         """
@@ -329,7 +363,7 @@ class Context:
         The snapshot is serialized under the lock, so the bytes written are a consistent view
         rather than a structure another thread may be mutating mid-dump.
         """
-        if not self.data_file:
+        if not self.data_file or self.saves_blocked:
             return
         with self._lock:
             try:

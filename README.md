@@ -61,7 +61,8 @@ docker run -it \
     --cap-add NET_ADMIN \
     --cap-add SYS_MODULE \
     --device /dev/net/tun:/dev/net/tun \
-    --entrypoint=/bin/bash -p 1337:1337 quantumcrack/vulnmapai-final:latest
+    -e VULNMAPAI_HOST=0.0.0.0 \
+    --entrypoint=/bin/bash -p 127.0.0.1:1337:1337 quantumcrack/vulnmapai-final:latest
 ```
 - Run `tmux`, then `openvpn lab_your_username.ovpn`, then `Ctrl+b` and `d`, you should be back to the main terminal
 - Run ```python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500```. Happy hacking!
@@ -70,7 +71,7 @@ docker run -it \
 - Clone the project and change directory ```git clone https://github.com/davidalami/VulnMapAI.git && cd ./VulnMapAI```
 - Build the image ```DOCKER_BUILDKIT=1 docker build -f build/final_image/Dockerfile -t quantumcrack/vulnmapai-final:latest .```
 - Run the image in interactive mode, passing your LLM settings via the `.env` file (see [LLM configuration](#llm-configuration))
-```docker run -it --entrypoint=/bin/bash --env-file .env  -v $(pwd):/app -p 1337:1337 quantumcrack/vulnmapai-final:latest ```
+```docker run -it --entrypoint=/bin/bash --env-file .env  -v $(pwd):/app -e VULNMAPAI_HOST=0.0.0.0 -p 127.0.0.1:1337:1337 quantumcrack/vulnmapai-final:latest ```
 - Pass an IP or CIDR with `--scope`, like ```python main.py --scope 127.0.0.1 --top_ports 500``` and make yourself a coffee!
 
 #### Active exploitation (opt-in)
@@ -90,6 +91,7 @@ Only version-confirmed exploits and ranked auxiliaries are executed. `--authoriz
 #### Accessing the report
 Once the scanning process completes, the web application powered by Flask becomes accessible.
 You can view the generated report by opening your web browser and navigating to http://localhost:1337/.
+The server has no login and can launch modules, so it listens on `127.0.0.1` only. Set `VULNMAPAI_HOST` to listen elsewhere, and do that only on a network you trust. Inside a container it must be `0.0.0.0`; publish the port as `127.0.0.1:1337:1337` to keep it on your machine.
 The page lists every scan kept under `report/` and opens the latest. Each scan is its own directory: `run.json` records the targets, the start and finish times, and a status of `running`, `completed`, or `failed`. It also records one coverage row per host the scan checked, including a host with no open ports, and a summary written from those rows and the stored advisories. Each row says which ports were requested, which were open, whether the advisory lookup ran or was skipped and why, and whether ranking used Baseten or the local heuristic. Each TCP service is a `<host>_<port>.json` file, and each UDP service is a `<host>_<port>_udp.json` file, written only after its contents are complete. The same directory keeps the nmap XML from both scan passes. Older scans stay on disk. Pass `--no-serve` to write the run and exit instead of leaving the viewer up. The process exits 0 when the scan finished and non-zero when it failed.
 
 To reopen a saved scan without scanning again:

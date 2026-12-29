@@ -7,6 +7,7 @@ from attack.policy import ActionPolicy
 from attack.scope import ScopeError, TargetScope
 from attack.session import InteractiveSession
 from attack.state import AssessmentState
+from config import SERVER_PORT, server_host
 from constants import AttackModeConstants, CompareConstants, ScannerConstants
 from exploit.metasploit import ExploitManager
 from orchestration.pentest import PenetrationTester
@@ -76,7 +77,7 @@ def run_batch(scope_entries, top_ports, authorized_modules, serve, authorize_all
 
     if serve:
         app.config['OPEN_RUN'] = None
-        app.run(debug=False, host='0.0.0.0', port=1337)
+        app.run(debug=False, host=server_host(), port=SERVER_PORT)
     return 0
 
 
@@ -101,7 +102,7 @@ def run_serve(run_id=None):
         app.config['OPEN_RUN'] = None
 
     try:
-        app.run(debug=False, host='0.0.0.0', port=1337)
+        app.run(debug=False, host=server_host(), port=SERVER_PORT)
     except KeyboardInterrupt:
         print('\nCancelled.')
         return 130

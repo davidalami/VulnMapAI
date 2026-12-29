@@ -425,8 +425,15 @@ def test_completed_scan_starts_the_viewer(batch):
     code = main.run(['--scope', '10.0.0.5', '--top_ports', '1'])
 
     assert code == 0
-    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
+    assert batch['started'] == [{'debug': False, 'host': '127.0.0.1', 'port': 1337}]
     assert list_runs(batch['root'])[0]['targets'] == ['10.0.0.5/32']
+
+
+def test_the_viewer_address_can_be_opened_up_explicitly(batch, monkeypatch):
+    monkeypatch.setenv('VULNMAPAI_HOST', '0.0.0.0')
+
+    assert main.run(['--scope', '10.0.0.5', '--top_ports', '1']) == 0
+    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
 
 
 def test_unbounded_scope_warns_and_still_scans(batch, capsys):
@@ -476,7 +483,7 @@ def test_serve_starts_the_viewer_without_scanning(batch):
     code = main.run(['--serve'])
 
     assert code == 0
-    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
+    assert batch['started'] == [{'debug': False, 'host': '127.0.0.1', 'port': 1337}]
     assert sorted(path.name for path in batch['root'].iterdir()) == before
     assert ScriptedScanner.created == []
     assert webapp.app.config['OPEN_RUN'] is None
@@ -500,7 +507,7 @@ def test_serve_opens_the_named_run(batch):
     code = main.run(['--serve', 'older'])
 
     assert code == 0
-    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
+    assert batch['started'] == [{'debug': False, 'host': '127.0.0.1', 'port': 1337}]
     assert ScriptedScanner.created == []
     body = webapp.app.test_client().get('/').get_data(as_text=True)
     assert '/run/older/10.0.0.1_80.json' in body

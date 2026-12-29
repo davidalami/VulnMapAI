@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import threading
 
+from advising.finding import Finding, identity_from_result
+from constants import PenetrationTesterConstants
 from engage.core import get_doc, invalid, new_id, not_found, only_fields, require_permission
 from engage.identifiers import parse_identifier
+from engage.jobs import fail_run
 from orchestration.run_store import create_scan_run
 
 # Bounds the operator cannot exceed, whatever they ask for.
@@ -212,18 +215,23 @@ def _execute(ctx, user, engagement_id, job_id, request, scanner_factory, runner)
     run = create_scan_run(REPORT_DIR, [request['identifier']])
     _update(ctx, engagement_id, job_id, runId=run.id, stage='Scanning')
 
-    if runner is not None:
-        runner(run, request)
-    else:
-        from recon.async_scanner import NetworkScanner
-        factory = scanner_factory or (lambda: NetworkScanner(
-            [request['identifier']], top_ports=request['topPorts'],
-            udp=request['udp'], ipv6=request['ipv6'], output_dir=run.directory))
-        scanner = factory()
-        found = []
-        for result in scanner.execute_scan():
-            found.append(result)
-        _write_results(run, request, found, scanner)
+    try:
+        if runner is not None:
+            runner(run, request)
+        else:
+            from recon.async_scanner import NetworkScanner
+            factory = scanner_factory or (lambda: NetworkScanner(
+                [request['identifier']], top_ports=request['topPorts'],
+                udp=request['udp'], ipv6=request['ipv6'], output_dir=run.directory))
+            scanner = factory()
+            found = []
+            for result in scanner.execute_scan():
+                found.append(result)
+            _write_results(run, request, found, scanner)
+    finally:
+        # A run that finished is left alone; anything else stopped early and must not stay
+        # `running`, because nothing will ever finish it.
+        fail_run(REPORT_DIR, run.id)
 
     _update(ctx, engagement_id, job_id, stage='Importing results')
     import_id = _import_run(ctx, user, engagement_id, run.id)
@@ -249,16 +257,13 @@ def _write_results(run, request, found, scanner):
         port = item.get('port')
         if host is None or port is None:
             continue
+        # The batch scan builds its identity with the same helper, so a service nmap named is
+        # recorded under the same field whichever way the scan was started.
+        identity = identity_from_result(item)
         payload = {
-            'title': item.get('service') or 'unknown',
+            'title': Finding.from_identity(identity).title,
             'finding': {
-                'identity': {
-                    'host': str(host), 'port': port, 'protocol': item.get('protocol') or 'tcp',
-                    'product': item.get('product') or '', 'version': item.get('version') or '',
-                    'service': item.get('service') or '',
-                    'script': item.get('script') or {},
-                    'cpe': item.get('cpe') or '',
-                },
+                'identity': identity,
                 'candidates': [], 'advisory_ids': [], 'advisory_reason': '', 'advisory_match': '',
                 'status': 'ranked', 'proof_of_concept': None,
             },
@@ -292,7 +297,7 @@ def _write_results(run, request, found, scanner):
     summary = 'Discovered {} host{} with {} open port{}.'.format(
         len(hosts), '' if len(hosts) == 1 else 's', len(open_ports),
         '' if len(open_ports) == 1 else 's')
-    run.finish('completed', advisories={}, coverage=coverage, summary=summary)
+    run.finish(PenetrationTesterConstants.STATUS_COMPLETED, advisories={}, coverage=coverage, summary=summary)
 
 
 def _import_run(ctx, user, engagement_id, run_id):

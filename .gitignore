@@ -10,5 +10,6 @@ __pycache__/
 
 # Engage workspace database and built client
 report/engage-db.json
+report/engage-db.json.corrupt-*
 ui/node_modules/
 ui/dist/

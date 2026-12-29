@@ -1,4 +1,5 @@
 # configuration file for storing constants
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,3 +17,19 @@ BRUTE_USERS_FILE = PROJECT_ROOT / 'resources' / 'wordlists' / 'unix_users.txt'
 BRUTE_PASSWORDS_FILE = PROJECT_ROOT / 'resources' / 'wordlists' / 'unix_passwords.txt'
 REPORT_DIR = PROJECT_ROOT / 'report'
 PROMPTS_FILE = PROJECT_ROOT / 'advising' / 'prompts.yaml'
+
+SERVER_PORT = 1337
+
+
+def server_host():
+    """
+    Returns the address the web server listens on.
+
+    The workspace has no login and can launch modules, so it is reachable only from this machine
+    unless VULNMAPAI_HOST says otherwise. The Docker image sets it to 0.0.0.0, because a published
+    container port cannot reach a loopback address inside the container.
+
+    Returns:
+        str: The configured address, or 127.0.0.1.
+    """
+    return (os.getenv('VULNMAPAI_HOST') or '').strip() or '127.0.0.1'

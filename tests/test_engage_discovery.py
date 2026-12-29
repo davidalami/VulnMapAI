@@ -4,6 +4,7 @@ The policy is the point. These check that a request is parsed into a closed voca
 fails or finds nothing leaves the engagement usable.
 """
 
+import json
 import time
 
 import pytest
@@ -32,6 +33,12 @@ def store(tmp_path, monkeypatch):
     """A store whose runs are written to a temporary report directory."""
     monkeypatch.setattr('config.REPORT_DIR', tmp_path / 'report')
     return Context()
+
+
+def store_runs(ctx, engagement_id, job_id):
+    """Returns the run directory one discovery job wrote."""
+    import config
+    return config.REPORT_DIR / ctx.db['engagements'][engagement_id]['discoveries'][job_id]['runId']
 
 
 def _no_scan(_run, _request):
@@ -134,7 +141,7 @@ def test_a_scan_is_recorded_and_its_results_imported(store, monkeypatch):
         open_ports = [{'host': '192.0.2.10', 'port': 22, 'protocol': 'tcp'}]
 
         def execute_scan(self):
-            yield {'host': '192.0.2.10', 'port': 22, 'protocol': 'tcp', 'service': 'ssh',
+            yield {'host': '192.0.2.10', 'port': 22, 'protocol': 'tcp', 'name': 'ssh',
                    'product': 'OpenSSH', 'version': '9.6p1', 'script': {}, 'cpe': ''}
 
     job = start_discovery(store, operator, engagement_id, {
@@ -156,6 +163,12 @@ def test_a_scan_is_recorded_and_its_results_imported(store, monkeypatch):
                    if item['entityKind'] == 'service')
     assert service['entity']['product'] == 'OpenSSH'
     assert service['entity']['version'] == '9.6p1'
+    assert service['entity']['name'] == 'ssh', 'the scanner reports the service under `name`'
+    run = store_runs(store, engagement_id, job['id'])
+    assert json.loads((run / 'run.json').read_text())['status'] == 'completed'
+    report = json.loads((run / '192.0.2.10_22.json').read_text())
+    assert report['title'] == 'OpenSSH 9.6p1'
+    assert report['finding']['identity']['service'] == 'ssh'
 
 
 def test_a_failed_scan_leaves_the_engagement_usable(store):
@@ -178,6 +191,8 @@ def test_a_failed_scan_leaves_the_engagement_usable(store):
         time.sleep(0.05)
     assert current['status'] == 'failed'
     assert 'nmap is not installed' in current['error']['message']
+    record = json.loads((store_runs(store, engagement_id, job['id']) / 'run.json').read_text())
+    assert record['status'] == 'failed' and record['finish'], 'the run must not stay running'
     assert len(read_graph(store, operator, engagement_id)['nodes']) == before, \
         'a failed scan must not change the graph'
 

@@ -34,7 +34,7 @@ Use `python` only when `.venv/bin/python` does not exist.
 When `nmap` is missing, run the published image from the checkout. Its entrypoint is already `python /app/main.py`, so the flags append. Do not override the entrypoint to bash. If `quantumcrack/vulnmapai-final:latest` is not on the machine, tell the user. Do not build the image unless they ask.
 
 ```bash
-docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmapai-final:latest --scope <ip-or-cidr> --top_ports 500
+docker run --rm --env-file .env -v "$PWD":/app -e VULNMAPAI_HOST=0.0.0.0 -p 127.0.0.1:1337:1337 quantumcrack/vulnmapai-final:latest --scope <ip-or-cidr> --top_ports 500
 ```
 
 `--top_ports` defaults to 300 and must be from 1 through 8367. Omit `--authorize-module`. Without that flag the run ranks candidates and launches nothing.

@@ -1,6 +1,8 @@
 /* Workspace shell. Uses --kit-* tokens only. */
 .ws { display: grid; grid-template-rows: 48px minmax(0, 1fr); height: 100%; }
 .ws-top { display: flex; align-items: center; gap: var(--kit-space-3); padding: 0 var(--kit-space-3); background: var(--kit-surface); border-bottom: 1px solid var(--kit-border); min-width: 0; }
+.ws--notice { grid-template-rows: 48px auto minmax(0, 1fr); }
+.ws-notice { border-radius: 0; border-width: 0 0 1px; }
 .ws-body { min-height: 0; position: relative; }
 .ws-brand { display: inline-flex; align-items: center; gap: var(--kit-space-2); font-weight: 700; font-size: var(--kit-text-base); color: var(--kit-text); text-decoration: none; white-space: nowrap; }
 .ws-brand__mark { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 8px; background: var(--kit-accent); color: var(--kit-on-accent); }

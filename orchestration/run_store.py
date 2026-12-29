@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from attack.scope import normalize_host
-from constants import PenetrationTesterConstants
+from constants import CoverageConstants, PenetrationTesterConstants
 
 # The run record is not a service report. Viewers and listings skip this name.
 RUN_FILE = PenetrationTesterConstants.RUN_FILE
@@ -188,6 +188,28 @@ class ScanRun:
         payload['coverage'] = list(coverage or [])
         payload['summary'] = summary if isinstance(summary, str) else ''
         write_json_atomic(record_path, payload)
+
+
+def fail_unfinished_run(directory):
+    """
+    Marks a run `failed` when it is still recorded as `running`.
+
+    A run that already reached a terminal status, or whose record cannot be read, is left as it is.
+
+    Args:
+        directory (Path): The run directory.
+
+    Returns:
+        bool: True when the run was marked failed.
+    """
+    record = read_run_record(directory)
+    if record is None or record.get('status') != PenetrationTesterConstants.STATUS_RUNNING:
+        return False
+    ScanRun(directory).finish(
+        PenetrationTesterConstants.STATUS_FAILED,
+        advisories=record.get('advisories'), coverage=record.get('coverage'),
+        summary=CoverageConstants.SCAN_FAILED)
+    return True
 
 
 def create_scan_run(root, targets):

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { GraphSnapshot, ImportJob } from "../../shared/contracts.ts";
 import { matchScope, parseIdentifier, parseScopeEntry, splitIdentifiers } from "../../shared/identifiers.ts";
-import { api, download, saveBlob, type AssetResult } from "../api.ts";
+import { api, download, saveBlob, type AssetResult, type DiscoveryJob, type ModuleRunJob } from "../api.ts";
 import { useApp } from "../app-store.ts";
 import { formatBytes, formatDateTime, formatRelative, plural, shortHash, titleCase, toDateInput } from "../format.ts";
 import { Icon, KIND_ICON } from "../icons.tsx";
@@ -502,21 +502,65 @@ export function ExportDialog() {
 
 // ---------------------------------------------------------------- activity
 
+function JobChip({ status }: { status: DiscoveryJob["status"] }) {
+  return <Chip tone={status === "complete" ? "resolved" : status === "running" ? "warn" : "danger"}>{titleCase(status)}</Chip>;
+}
+
+const retryable = (status: DiscoveryJob["status"]) => status === "failed" || status === "interrupted";
+
 export function ActivityDialog() {
   const engagementId = useEngage((s) => s.engagementId)!;
   const imports = useEngage((s) => s.imports);
   const reports = useEngage((s) => s.reports);
+  const discoveries = useEngage((s) => s.discoveries);
+  const canScan = useApp((s) => s.permissions.includes("import.run"));
+  const canRunModules = useApp((s) => s.permissions.includes("module.run"));
+  const [moduleRuns, setModuleRuns] = useState<ModuleRunJob[]>([]);
   const revision = useEngage((s) => s.graph?.revision);
   const [history, setHistory] = useState<Awaited<ReturnType<typeof api.history>> | null>(null);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => { api.history(engagementId).then(setHistory, setError); }, [engagementId, revision, imports, reports]);
+  useEffect(() => { api.moduleRuns(engagementId).then(setModuleRuns, setError); }, [engagementId, revision]);
   const submit = useSubmit();
   const engage = useEngage.getState();
+  const retryScan = (job: DiscoveryJob) => submit.run(async () => {
+    engage.upsertDiscovery(await api.startDiscovery(engagementId, { operationId: job.operationId, nodeId: job.nodeId, ...job.settings }));
+    toast.ok(`Scanning ${job.identifier} again`);
+  });
 
   return (
-    <Dialog title="Activity" subtitle="Imports, report generation and the engagement's audit history." width={720} onClose={close} footer={<Button onClick={close}>Close</Button>}>
+    <Dialog title="Activity" subtitle="Scans, module runs, imports, report generation and the engagement's audit history." width={720} onClose={close} footer={<Button onClick={close}>Close</Button>}>
       <div className="kit-stack">
         {submit.error ? <ErrorBanner error={submit.error} /> : null}
+        {discoveries.length > 0 ? (
+          <section>
+            <h4>Scans ({discoveries.length})</h4>
+            <ul className="eg-activity">
+              {discoveries.map((job) => (
+                <li key={job.id}>
+                  <div className="kit-row"><strong className="kit-grow kit-break">{job.identifier}</strong><JobChip status={job.status} /></div>
+                  <div className="kit-small kit-muted">{job.settings.topPorts} ports · {job.error?.message ?? job.stage}</div>
+                  {retryable(job.status) ? <div className="kit-row-wrap"><Button small icon="refresh" busy={submit.busy} disabledReason={canScan ? null : "Your role is not permitted to start scans."} onClick={() => retryScan(job)}>Retry scan</Button></div> : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+        {moduleRuns.length > 0 ? (
+          <section>
+            <h4>Module runs ({moduleRuns.length})</h4>
+            <ul className="eg-activity">
+              {moduleRuns.map((run) => (
+                <li key={run.id}>
+                  <div className="kit-row"><strong className="kit-grow kit-break kit-mono">{run.modulePath}</strong><JobChip status={run.status} /></div>
+                  <div className="kit-small kit-muted">{run.identifier}:{run.port}/{run.transport} · {run.error?.message ?? (run.detail || run.stage)}</div>
+                  {/* Retrying opens the module list: every launch needs its own authorization. */}
+                  {retryable(run.status) ? <div className="kit-row-wrap"><Button small icon="refresh" disabledReason={canRunModules ? null : "Your role is not permitted to run modules."} onClick={() => engage.openDialog({ type: "modules", nodeId: run.nodeId })}>Retry…</Button></div> : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <section>
           <h4>Imports ({imports.length})</h4>
           {imports.length === 0 ? <p className="kit-muted">No imports yet.</p> : (

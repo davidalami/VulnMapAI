@@ -24,10 +24,10 @@ Run both commands from a VulnMapAI checkout. `LLM_URL` and `LLM_KEY` must alread
 Use `python` only when `.venv/bin/python` is absent. If `nmap` is missing, use the image instead of installing it. The image entrypoint is `python /app/main.py`, so arguments append. Do not replace the entrypoint with bash.
 
 ```bash
-docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmapai-final:latest --scope <ip-or-cidr> --top_ports 500
+docker run --rm --env-file .env -v "$PWD":/app -e VULNMAPAI_HOST=0.0.0.0 -p 127.0.0.1:1337:1337 quantumcrack/vulnmapai-final:latest --scope <ip-or-cidr> --top_ports 500
 ```
 
-The process stays up after a finished scan and serves http://localhost:1337/. Pass `--no-serve` to write the run and exit instead. Exit 0 means the scan finished. A non-zero exit means it failed.
+The process stays up after a finished scan and serves http://localhost:1337/. It listens on 127.0.0.1 because it has no login; `VULNMAPAI_HOST` changes that, and a container needs `0.0.0.0` for its published port to work. Pass `--no-serve` to write the run and exit instead. Exit 0 means the scan finished. A non-zero exit means it failed.
 
 To reopen a saved run without scanning, pass `--serve`. `--serve` does not take `--scope` and does not start a scan. With no name it opens the latest run. `--serve <run-directory>` opens that run. The page lists earlier runs with start, targets, and status, and `/compare` compares two runs: ports that opened or closed, versions that changed, advisories that appeared or disappeared, and modules that became version-confirmed or stopped matching.
 
@@ -101,6 +101,11 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
 - The client source is `ui/`. Rebuild it with `cd ui && npm run build` after any change there.
   `ui/dist/` is gitignored, so a fresh checkout needs that build before `/engage` will load.
 - `report/engage-db.json` is the workspace database and is not tracked.
+  A database that cannot be read is renamed to `engage-db.json.corrupt-<time>` and reported in the
+  UI (`storageNotice`), never overwritten.
+- `engage/jobs.py` marks discovery and module jobs left `running` by an earlier process as
+  `interrupted`, on the first request rather than at import, because a command-line scan imports the
+  app too. It never restarts a job: a retry is the operator's action.
 
 ## Safety
 

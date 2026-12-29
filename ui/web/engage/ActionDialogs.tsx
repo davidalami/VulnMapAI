@@ -594,10 +594,10 @@ function Modules({ nodeId }: { nodeId: string }) {
               <div className="kit-stack-sm" role="status" aria-live="polite">
                 <div className="kit-row">
                   <span className="kit-grow kit-break">{run.stage} <span className="kit-mono kit-small">{run.modulePath}</span></span>
-                  <Chip tone={run.status === "complete" ? (run.outcome === "session-opened" ? "error" : "resolved") : run.status === "failed" ? "error" : "warn"}>{titleCase(run.status)}</Chip>
+                  <Chip tone={run.status === "complete" ? (run.outcome === "session-opened" ? "danger" : "resolved") : run.status === "failed" || run.status === "interrupted" ? "danger" : "warn"}>{titleCase(run.status)}</Chip>
                 </div>
                 {running ? <p className="kit-small kit-muted">Against {run.identifier}:{run.port}/{run.transport}. A launch can take a few minutes.</p> : null}
-                {run.status === "failed" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{run.error?.message ?? "The module run failed."}</span></div> : null}
+                {run.status === "failed" || run.status === "interrupted" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{run.error?.message ?? "The module run failed."}</span></div> : null}
                 {run.status === "complete" && run.outcome === "session-opened"
                   ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>A session opened. It is recorded as a critical finding and the run as evidence.</span></div> : null}
                 {run.status === "complete" && run.outcome === "no-session"
@@ -738,7 +738,7 @@ function Discovery({ nodeId }: { nodeId: string }) {
   const running = job?.status === "running";
   return (
     <Dialog title="Start discovery" subtitle={`Target ${node.label} · ${operation.name}`} onClose={close} busy={submit.busy}
-      footer={job ? <Button onClick={close}>Close</Button>
+      footer={job ? <><Button onClick={close}>Close</Button>{job.status === "failed" || job.status === "interrupted" ? <Button variant="primary" icon="refresh" busy={submit.busy} onClick={start}>Retry</Button> : null}</>
         : <><Button onClick={close} disabled={submit.busy}>Cancel</Button><Button variant="primary" icon="crosshair" busy={submit.busy} disabledReason={portError} onClick={start}>Start discovery</Button></>}>
       <div className="kit-stack">
         {submit.error ? <ErrorBanner error={submit.error} /> : null}
@@ -754,9 +754,9 @@ function Discovery({ nodeId }: { nodeId: string }) {
           </>
         ) : (
           <div className="kit-stack-sm" role="status" aria-live="polite">
-            <div className="kit-row"><span className="kit-grow">{job.stage}</span><Chip tone={job.status === "complete" ? "resolved" : job.status === "failed" ? "error" : "warn"}>{titleCase(job.status)}</Chip></div>
+            <div className="kit-row"><span className="kit-grow">{job.stage}</span><Chip tone={job.status === "complete" ? "resolved" : job.status === "failed" || job.status === "interrupted" ? "danger" : "warn"}>{titleCase(job.status)}</Chip></div>
             {running ? <p className="kit-small kit-muted">Scanning {job.identifier}. This can take a minute on a large port range.</p> : null}
-            {job.status === "failed" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{job.error?.message ?? "The discovery run failed."}</span></div> : null}
+            {job.status === "failed" || job.status === "interrupted" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{job.error?.message ?? "The discovery run failed."}</span></div> : null}
             {job.status === "complete" ? <div className="kit-banner kit-banner--ok"><Icon name="check" /><span>Discovery finished and its results were imported into this engagement.</span></div> : null}
           </div>
         )}

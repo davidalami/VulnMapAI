@@ -1,0 +1,14 @@
+# Scan results, the workspace database and credentials must never enter an image layer.
+report/
+.env
+.env.*
+!.env.example
+*.ovpn
+
+.git/
+.venv/
+.idea/
+.cursor/
+**/__pycache__/
+**/node_modules/
+*.log

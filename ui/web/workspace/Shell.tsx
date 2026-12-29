@@ -29,6 +29,7 @@ export function Shell() {
   const runs = useApp((s) => s.scanRuns);
   const [creating, setCreating] = useState(false);
   const [adopting, setAdopting] = useState(false);
+  const [noticeHidden, setNoticeHidden] = useState(false);
 
   useEffect(() => { void useApp.getState().boot(); }, []);
   useEffect(() => {
@@ -60,8 +61,9 @@ export function Shell() {
     return <><ReportPage engagementId={route.engagementId} reportId={route.reportId} /><Toasts /></>;
   }
 
+  const notice = noticeHidden ? "" : app.capabilities?.storageNotice ?? "";
   return (
-    <div className="ws">
+    <div className={cx("ws", notice && "ws--notice")}>
       <header className="ws-top">
         <a className="ws-brand" href="#/engage" aria-label="VulnMapAI home"><span className="ws-brand__mark" aria-hidden="true"><Icon name="graph" size={16} /></span>VulnMapAI</a>
         <nav className="ws-header-actions" aria-label="Create engagement">
@@ -112,6 +114,12 @@ export function Shell() {
         <IconButton icon={app.themePreference === "system" ? "panel" : app.theme === "dark" ? "moon" : "sun"}
           label={`Theme: ${app.themePreference}. Switch to ${THEME_NEXT[app.themePreference]}`} onClick={() => app.setTheme(THEME_NEXT[app.themePreference])} />
       </header>
+      {notice ? (
+        <div className="kit-banner kit-banner--error ws-notice" role="alert">
+          <Icon name="alert" /><span className="kit-grow kit-break">{notice}</span>
+          <Button small onClick={() => setNoticeHidden(true)}>Dismiss</Button>
+        </div>
+      ) : null}
       <div className="ws-body">
         {route.mode !== "engage" ? <Loading label="Opening Engage…" />
           : currentId ? <EngageWorkspace key={currentId} engagementId={currentId} />

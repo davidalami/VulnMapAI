@@ -24,6 +24,7 @@ from engage import execution as execution_service
 from engage import findings as findings_service
 from engage import graph as graph_service
 from engage import ingest as ingest_service
+from engage import jobs as jobs_service
 from engage import modules as modules_service
 from engage import reports as reports_service
 from engage.core import (
@@ -56,6 +57,23 @@ class EngageState:
         self.csp = CSP_TEMPLATE.format(
             inline=" 'sha256-{}'".format(self.theme_script_hash) if self.theme_script_hash else '')
         self._seed_lock = threading.Lock()
+        self._recovery_lock = threading.Lock()
+        self._recovered = False
+
+    def recover_jobs_once(self):
+        """
+        Marks jobs from an earlier process as interrupted, before the first request is handled.
+
+        This waits for a request instead of running at import: a command-line scan imports the
+        application too, and must not mark the jobs of a server that is still running. Only the
+        process that owns the port receives requests.
+        """
+        if self._recovered:
+            return
+        with self._recovery_lock:
+            if not self._recovered:
+                jobs_service.recover_interrupted_jobs(self.ctx, self.report_root)
+                self._recovered = True
 
     def _theme_hash(self):
         """Returns the base64 sha256 of the page's inline theme script, or None.
@@ -152,6 +170,8 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     state = ENGAGE_STATE
     blueprint = Blueprint('engage', __name__)
 
+    blueprint.before_request(state.recover_jobs_once)
+
     # ---------------------------------------------------------------- error handling
 
     @blueprint.errorhandler(ApiError)
@@ -218,6 +238,8 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
             'maxArtifactBytes': evidence_service.MAX_ARTIFACT_BYTES,
             'mock': False,
             'scanRuns': True,
+            # Empty unless the saved workspace could not be read when the server started.
+            'storageNotice': state.ctx.storage_notice,
         }
         payload.update(discovery_service.discovery_capabilities())
         payload.update(execution_service.execution_capabilities())

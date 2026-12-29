@@ -87,6 +87,8 @@ const e = (id: string) => `/api/engagements/${encodeURIComponent(id)}`;
 
 export interface AssetResult { input: string; status: "created" | "duplicate" | "rejected"; identifier?: string; nodeId?: string; reason?: string }
 export interface Capabilities {
+  /** Set when the saved workspace could not be read and this one started empty. */
+  storageNotice?: string;
   discovery: Array<{
     id: string;
     name: string;
@@ -130,7 +132,8 @@ export interface DiscoveryJob {
   identifier: string;
   operationId: string;
   settings: { topPorts: number; udp: boolean; ipv6: boolean };
-  status: "running" | "complete" | "failed";
+  /** `interrupted`: the server stopped before the job finished. */
+  status: "running" | "complete" | "failed" | "interrupted";
   stage: string;
   runId: string | null;
   importId: string | null;
@@ -145,7 +148,8 @@ export interface ModuleRunJob {
   identifier: string;
   port: number;
   transport: "tcp" | "udp";
-  status: "running" | "complete" | "failed";
+  /** `interrupted`: the server stopped before the job finished. */
+  status: "running" | "complete" | "failed" | "interrupted";
   stage: string;
   /** `session-opened` is the only proof of concept; `no-session` is an attempt. */
   outcome: "session-opened" | "no-session" | null;
