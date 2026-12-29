@@ -102,6 +102,7 @@ export interface Capabilities {
   }>;
   discoveryUnavailableReason: string;
   singleUser?: boolean;
+  authMode?: "off" | "local" | "network";
   /** The one operation that acts on a target: a module the operator names. */
   execution: Array<{
     id: string;
@@ -229,6 +230,7 @@ export interface HealthReport { checks: HealthCheck[]; ok: boolean; blocking: st
 
 export const api = {
   session: () => get<Session>("/api/session"),
+  logout: () => post<{ ok: boolean }>("/api/logout", {}),
   health: () => get<HealthReport>("/api/health"),
   settings: () => get<SettingsDoc>("/api/settings"),
   saveSettings: (patch: Record<string, string>) => request<SettingsDoc>("PUT", "/api/settings", patch),

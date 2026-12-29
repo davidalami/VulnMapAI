@@ -2,6 +2,7 @@
 // mock identity switcher. Engage is the only workspace mode exposed here.
 
 import { useEffect, useState } from "react";
+import { api } from "../api.ts";
 import { readEngagePrefs, useApp, type ThemePreference } from "../app-store.ts";
 import { parseRoute, type Route } from "../../shared/route.ts";
 import { formatDate, titleCase } from "../format.ts";
@@ -122,6 +123,7 @@ export function Shell() {
           )}
         </Popover>
         )}
+        {app.capabilities?.authMode && app.capabilities.authMode !== "off" ? <IconButton icon="external" label="Sign out" onClick={() => { void api.logout().then(() => location.reload()); }} /> : null}
         <IconButton icon={app.themePreference === "system" ? "panel" : app.theme === "dark" ? "moon" : "sun"}
           label={`Theme: ${app.themePreference}. Switch to ${THEME_NEXT[app.themePreference]}`} onClick={() => app.setTheme(THEME_NEXT[app.themePreference])} />
       </header>

@@ -80,6 +80,11 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
   saved view. Bump it when the automatic layout changes shape: a view saved under an older version
   is laid out afresh once, so a spacing or geometry change is not silently overridden by stale
   positions.
+- `engage/auth.py` is access protection: off by default (embedded/test), `local` (the launcher's
+  one-time `/auth?token=` link sets a signed session cookie), or `network` (a `VULNMAPAI_PASSWORD`
+  login). It also enforces a `Host` allowlist (DNS-rebinding defence) and a same-origin check on every
+  write. With it on, the acting identity comes from the session, not the editable `engage_user` cookie.
+  `network` with no password falls back to `local`. Set it on in packaging, never in tests.
 - `engage/scans.py` is the New-scan flow: `POST /api/scans` creates an engagement and scans several
  IP/CIDR targets into it through `orchestration/scan_service.py`; hostnames are refused and every bad
  line is reported with its number. Per-host `engage/discovery.py` still scans a single existing node.

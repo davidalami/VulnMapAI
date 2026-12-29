@@ -162,6 +162,21 @@ The same server also hosts **Engage**, a graph-based assessment workspace, at
 `http://localhost:1337/engage`. It turns a finished scan run into an engagement you can read,
 annotate and report on.
 
+### Access protection
+
+A workspace that can launch exploits should not be driven by anyone who can reach the port.
+Protection is controlled by `VULNMAPAI_AUTH`:
+
+- **off** — no gate (the default when the app is embedded, and in the test suite).
+- **local** — the launcher opens a one-time link (`/auth?token=…`) that sets a signed session
+  cookie; every other request is refused. No password, because the token never leaves the machine.
+- **network** — a password is required (`VULNMAPAI_PASSWORD`); you sign in once. Use this only when
+  the server is deliberately exposed beyond loopback. `network` with no password falls back to local.
+
+In every mode the server checks the `Host` header against an allowlist (so a DNS-rebinding page
+cannot reach a loopback server) and requires a same-origin `Origin` on state-changing requests. The
+shipped container and launcher turn `local` on for you.
+
 ### Settings and health, in the browser
 
 Open **Settings** (the wrench in the top bar) to set the AI endpoint and keys, and to see a system

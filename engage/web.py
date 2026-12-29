@@ -16,8 +16,9 @@ import queue
 import threading
 from pathlib import Path
 
-from flask import Blueprint, Response, jsonify, request, send_from_directory
+from flask import Blueprint, Response, jsonify, redirect, request, send_from_directory
 
+from engage import auth as auth_module
 from engage import chat as chat_service
 from engage import discovery as discovery_service
 from engage import evidence as evidence_service
@@ -64,6 +65,12 @@ class EngageState:
         # A team deployment sets VULNMAPAI_SINGLE_USER=0 to bring the roles back.
         self.single_user = (os.getenv('VULNMAPAI_SINGLE_USER') or '1').strip() != '0'
         self.default_user_id = 'usr_admin' if self.single_user else None
+        from config import SERVER_PORT, server_host
+        self.auth = auth_module.Auth(host=server_host(), port=SERVER_PORT,
+                                     single_user=self.single_user)
+        if self.auth.mode != 'off':
+            print('[engage] access protection: {} mode. Open: {}'.format(
+                self.auth.mode, self.auth.access_url()))
         self.theme_script_hash = self._theme_hash()
         self.csp = CSP_TEMPLATE.format(
             inline=" 'sha256-{}'".format(self.theme_script_hash) if self.theme_script_hash else '')
@@ -135,7 +142,11 @@ def _json_body():
 
 def _current_user(state):
     """
-    Resolves the acting identity from the request cookie.
+    Resolves the acting identity.
+
+    With access protection on, the identity comes from the signed session, not from an editable
+    cookie, and single-user mode is always the administrator. With it off, the legacy cookie (used
+    by the team-mode role switcher) applies, falling back to the configured default.
 
     Args:
         state (EngageState): The store.
@@ -143,7 +154,36 @@ def _current_user(state):
     Returns:
         dict: The user record.
     """
+    if state.auth.mode != 'off':
+        uid = state.auth.verify(request.cookies.get(auth_module.SESSION_COOKIE))
+        if state.single_user or not uid:
+            uid = 'usr_admin'
+        return get_user(state.ctx, uid)
     return get_user(state.ctx, request.cookies.get('engage_user') or state.default_user_id)
+
+
+def _challenge_html(state):
+    """A tiny, asset-free page shown to an unauthenticated browser."""
+    if state.auth.mode == 'network':
+        return (
+            '<!doctype html><meta charset=utf-8><title>VulnMapAI — sign in</title>'
+            '<body style="font:16px system-ui;max-width:360px;margin:12vh auto;padding:0 16px">'
+            '<h1 style="font-size:20px">VulnMapAI</h1>'
+            '<p>Enter the access password.</p>'
+            '<form id=f><input id=p type=password autofocus style="width:100%;padding:8px;font-size:16px">'
+            '<button style="margin-top:10px;padding:8px 14px">Sign in</button>'
+            '<p id=e style="color:#b00"></p></form>'
+            '<script>f.onsubmit=async e=>{e.preventDefault();'
+            'let r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},'
+            'body:JSON.stringify({password:p.value})});'
+            'if(r.ok){location.href="/engage"}else{document.getElementById("e").textContent="Incorrect password."}};'
+            '</script>')
+    return (
+        '<!doctype html><meta charset=utf-8><title>VulnMapAI</title>'
+        '<body style="font:16px system-ui;max-width:420px;margin:12vh auto;padding:0 16px">'
+        '<h1 style="font-size:20px">VulnMapAI</h1>'
+        '<p>This workspace is open only from the link the launcher provides on this machine. '
+        'Start VulnMapAI from its launcher, or re-open the access link it printed.</p>')
 
 
 def _session_payload(state, user):
@@ -181,6 +221,27 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     state = ENGAGE_STATE
     blueprint = Blueprint('engage', __name__)
 
+    def _security():
+        # Host allowlist defeats DNS rebinding; checked only when access protection is on, so the
+        # test client and an embedded deployment are unaffected.
+        if state.auth.mode != 'off' and not state.auth.host_allowed(request.host):
+            return Response('Unrecognized host.', status=400, mimetype='text/plain')
+        # A state-changing request must be same-origin when the browser declares an Origin.
+        if not state.auth.origin_ok(request.method, request.headers.get('Origin'), request.host):
+            return jsonify({'error': {'code': 'forbidden',
+                                      'message': 'Cross-origin request refused.'}}), 403
+        if state.auth.mode == 'off':
+            return None
+        if request.path in ('/auth', '/api/login'):
+            return None
+        if state.auth.verify(request.cookies.get(auth_module.SESSION_COOKIE)):
+            return None
+        if request.path.startswith('/api/'):
+            return jsonify({'error': {'code': 'unauthorized',
+                                      'message': 'Sign in to use the workspace.'}}), 401
+        return Response(_challenge_html(state), status=401, mimetype='text/html')
+
+    blueprint.before_request(_security)
     blueprint.before_request(state.recover_jobs_once)
 
     # ---------------------------------------------------------------- error handling
@@ -240,6 +301,35 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
         response.set_cookie('engage_user', user['id'], httponly=True, samesite='Strict', path='/')
         return response
 
+    def _set_session(response, user_id):
+        response.set_cookie(auth_module.SESSION_COOKIE, state.auth.issue(user_id),
+                            httponly=True, samesite='Strict', path='/',
+                            max_age=auth_module.SESSION_MAX_AGE)
+
+    @blueprint.route('/auth')
+    def auth_token():
+        if state.auth.mode == 'local' and state.auth.check_token(request.args.get('token', '')):
+            response = redirect('/engage')
+            _set_session(response, 'usr_admin')
+            return response
+        return Response(_challenge_html(state), status=401, mimetype='text/html')
+
+    @blueprint.route('/api/login', methods=['POST'])
+    @guard
+    def login():
+        if state.auth.mode == 'network' and state.auth.check_password(_json_body().get('password', '')):
+            response = ok({'ok': True})
+            _set_session(response, 'usr_admin')
+            return response
+        raise forbidden('Incorrect password.')
+
+    @blueprint.route('/api/logout', methods=['POST'])
+    @guard
+    def logout():
+        response = ok({'ok': True})
+        response.delete_cookie(auth_module.SESSION_COOKIE, path='/')
+        return response
+
     @blueprint.route('/api/capabilities', methods=['GET'])
     @guard
     def capabilities():
@@ -253,6 +343,8 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
             'storageNotice': state.ctx.storage_notice,
             # When true, the client hides role switching and the seeded identities.
             'singleUser': state.single_user,
+            # off | local | network: the client shows Sign out only when a session exists.
+            'authMode': state.auth.mode,
         }
         payload.update(discovery_service.discovery_capabilities())
         payload.update(execution_service.execution_capabilities())
