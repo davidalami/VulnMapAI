@@ -175,3 +175,31 @@ def test_compare_runs_reports_what_opened_between_two_runs(tmp_path, monkeypatch
     # The same run twice, or an unknown run, is refused.
     assert client.get('/api/scan-runs/compare?left={0}&right={0}'.format(earlier)).status_code == 422
     assert client.get('/api/scan-runs/compare?left=nope&right={}'.format(later)).status_code == 404
+
+
+def test_existing_runs_are_discoverable_after_upgrade(tmp_path, monkeypatch):
+    """A run written before the upgrade is listed, so it can be imported — never deleted."""
+    report_root = tmp_path / 'report'
+    run_id = _finished_run(report_root, '10.0.0.5', [22])
+    client = _client(tmp_path, single_user=True, monkeypatch=monkeypatch)
+    listed = client.get('/api/scan-runs').get_json()
+    assert run_id in [r['id'] for r in listed]
+
+
+def test_a_current_format_database_loads_over_http(tmp_path, monkeypatch):
+    """A well-formed workspace database opens, so an upgrade does not lose engagements."""
+    import json as _json
+    monkeypatch.setenv('VULNMAPAI_SINGLE_USER', '1')
+    from engage.core import Context, get_user
+    from engage.graph import create_engagement
+    ctx = Context(data_file=str(tmp_path / 'engage-db.json'))
+    create_engagement(ctx, get_user(ctx, 'usr_admin'), {
+        'name': 'Pre-upgrade engagement', 'purpose': 'Was here before the upgrade.',
+        'ownerId': 'usr_admin', 'scope': ['192.0.2.0/24'],
+        'windowStart': '2026-01-01T00:00:00+00:00', 'windowEnd': '2027-01-01T00:00:00+00:00'})
+    ctx.save_now()
+    assert 'version' in _json.loads((tmp_path / 'engage-db.json').read_text())
+
+    client = _client(tmp_path, single_user=True, monkeypatch=monkeypatch)
+    names = [e['name'] for e in client.get('/api/engagements').get_json()]
+    assert 'Pre-upgrade engagement' in names

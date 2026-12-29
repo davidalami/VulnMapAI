@@ -8,6 +8,10 @@ VulnMapAI combines the power of nmap’s detailed network scanning with the natu
 - **Metasploit Integration:** Integrates with Metasploit for searching and verifying exploits.
 - **Multi-Process Scanning:** Leverages multi-process capabilities for efficient network scanning.
 
+>  **Upgrading from the command-line version?** This release is browser-only — the CLI and the old
+>  report viewer are gone, and your existing scan runs are reused. See
+>  [MIGRATION.md](MIGRATION.md) for where each flag went. The last CLI version is tagged `cli-final-v1`.
+
 ## Quickstart (Docker)
 
 One command gets a browser-only scanner, with the UI built in and access protection on:
