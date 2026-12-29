@@ -209,6 +209,30 @@ def test_scan_run_becomes_a_working_workspace(browser, server):
         page.close()
 
 
+def test_new_scan_flow_validates_targets_and_single_user_hides_roles(browser, server):
+    """The headline flow: open New scan, get a clear per-line error, and no role switcher."""
+    _build_client()
+    page = browser.new_page(viewport={'width': 1440, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.goto('{}/engage'.format(server))
+        page.wait_for_selector('.ws-brand', timeout=20000)
+        # Single-user by default: no seeded-identity role switcher in the header.
+        assert page.query_selector('.ws-user') is None, 'single-user mode hides role switching'
+        page.click('button:has-text("New scan")')
+        page.wait_for_selector('text=Start scan', timeout=10000)
+        page.fill('textarea', 'bad.example.test\n10.0.0.5')
+        page.click('text=I am authorized')
+        page.click('button:has-text("Start scan")')
+        # A hostname is rejected with its line number, and nothing is scanned.
+        page.wait_for_selector('text=Fix these lines', timeout=10000)
+        assert 'bad.example.test' in page.inner_text('.ws-dialog')
+        assert not errors, errors
+    finally:
+        page.close()
+
+
 def test_settings_and_health_open_from_the_header(browser, server):
     """An operator can open settings, see system health, and save a value, with no shell."""
     _build_client()

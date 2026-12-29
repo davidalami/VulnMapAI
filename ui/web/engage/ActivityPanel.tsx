@@ -29,7 +29,8 @@ function ActivityStatus() {
   const imports = useEngage((s) => s.imports);
   const reports = useEngage((s) => s.reports);
   const discoveries = useEngage((s) => s.discoveries);
-  const scanning = discoveries.find((d) => d.status === "running");
+  const scans = useEngage((s) => s.scans);
+  const scanning = scans.find((d) => d.status === "running") || discoveries.find((d) => d.status === "running");
   const activeImport = imports.find((i) => ["pending", "processing", "committing"].includes(i.status));
   const review = imports.find((i) => i.status === "awaiting-review");
   const generating = reports.find((r) => r.status === "generating");
@@ -42,7 +43,7 @@ function ActivityStatus() {
   if (activeImport) { icon = <span className="kit-spinner" aria-hidden="true" />; text = `Importing ${activeImport.filename} — ${activeImport.stage}`; progress = activeImport.progress; }
   else if (generating) { icon = <span className="kit-spinner" aria-hidden="true" />; text = `Report “${generating.title}” — ${generating.stage}`; progress = generating.progress; }
   else if (scanning) { icon = <span className="kit-spinner" aria-hidden="true" />; text = `Scanning ${scanning.identifier} — ${scanning.stage}`; }
-  else if (discoveries[0]?.status === "interrupted") { icon = <Icon name="alert" />; text = `Scan of ${discoveries[0].identifier} was interrupted — open to retry`; tone = "warn"; }
+  else if (scans[0]?.status === "interrupted" || discoveries[0]?.status === "interrupted") { icon = <Icon name="alert" />; text = `A scan was interrupted — open activity to retry`; tone = "warn"; }
   else if (review) { icon = <Icon name="eye" />; text = `Import ${review.filename} is ready for review`; tone = "warn"; reviewShown = true; }
   else if (latest?.status === "failed") { icon = <Icon name="alert" />; text = `Import ${latest.filename} failed — engagement unchanged`; tone = "error"; }
   else if (latest?.status === "complete") { icon = <Icon name="check" />; text = latest.committedRevision ? `Imported ${latest.filename}: ${latest.counts.add} added, ${latest.counts.update} updated` : `Import ${latest.filename}: no changes`; }

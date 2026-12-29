@@ -101,6 +101,7 @@ export interface Capabilities {
     requires?: string[];
   }>;
   discoveryUnavailableReason: string;
+  singleUser?: boolean;
   /** The one operation that acts on a target: a module the operator names. */
   execution: Array<{
     id: string;
@@ -161,6 +162,14 @@ export interface ModuleRunJob {
   findingId: string | null;
   evidenceId: string | null;
   startedByName: string;
+  error: { code: string; message: string } | null;
+}
+/** One scan started from the New-scan flow: several targets into one engagement. */
+export interface ScanJob {
+  id: string; engagementId: string; targets: string[]; identifier: string;
+  settings: { topPorts: number; udp: boolean; ipv6: boolean };
+  status: "running" | "complete" | "failed" | "canceled" | "interrupted";
+  stage: string; runId: string | null; importId: string | null; startedByName: string;
   error: { code: string; message: string } | null;
 }
 /** One run directory written by the scanner. */
@@ -271,6 +280,12 @@ export const api = {
   startDiscovery: (id: string, body: { operationId: string; nodeId: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
     post<DiscoveryJob>(`${e(id)}/discoveries`, body),
   cancelDiscovery: (id: string, jobId: string) => post<DiscoveryJob>(`${e(id)}/discoveries/${jobId}/cancel`),
+  createAndScan: (body: { name?: string; targetsText: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
+    post<{ engagementId: string; engagement: Engagement; scan: ScanJob }>("/api/scans", body),
+  scans: (id: string) => get<ScanJob[]>(`${e(id)}/scans`),
+  startScan: (id: string, body: { targetsText: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
+    post<ScanJob>(`${e(id)}/scans`, body),
+  cancelScan: (id: string, jobId: string) => post<ScanJob>(`${e(id)}/scans/${jobId}/cancel`),
 
   moduleRuns: (id: string) => get<ModuleRunJob[]>(`${e(id)}/module-runs`),
   moduleRun: (id: string, jobId: string) => get<ModuleRunJob>(`${e(id)}/module-runs/${jobId}`),

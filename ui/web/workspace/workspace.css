@@ -80,3 +80,6 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   .ws-user { padding: 0 6px; }
   .ws-popover__panel { position: fixed; top: 52px; left: 8px; right: 8px; min-width: 0; max-width: none; }
 }
+.ns-preset { display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; border: 1px solid var(--kit-border); border-radius: var(--kit-radius-control); cursor: pointer; min-width: 150px; }
+.ns-preset.is-on { border-color: var(--kit-accent); background: var(--kit-accent-soft); }
+.ns-adv { background: none; border: none; color: var(--kit-accent-text); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: var(--kit-text-sm); }

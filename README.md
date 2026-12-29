@@ -206,9 +206,21 @@ If you skip the build, `/engage` still returns the HTML shell but `app.js` and `
 so you get an unstyled blank page. The server logs no error; build the client and reload. (The page
 route answers 503 only if `ui/web/index.html` itself is missing, which it is not in a checkout.)
 
-### Bringing a run into the workspace
+### Starting a scan from the workspace
 
-Open `http://localhost:1337/engage`, choose **Engagements → From scan run…**, and pick a run. The
+The fastest path is **New scan** in the top bar: paste the IP addresses or CIDR ranges you are
+authorized to scan (one per line, `#` comments allowed, or load a `.txt` file), pick a depth
+(Quick / Standard / Deep), confirm authorization, and start. A new engagement is created for the
+results, and services, advisories and ranked modules stream in. A bad line is reported with its
+line number before anything runs, and a running scan can be canceled.
+
+By default VulnMapAI runs in **single-user mode**: one local administrator, with no role switching
+or seeded identities. Set `VULNMAPAI_SINGLE_USER=0` to bring the reviewer/owner/reader roles back
+for a shared deployment.
+
+### Bringing a saved run into the workspace
+
+Open `http://localhost:1337/engage`, choose **From scan run…**, and pick a run. The
 services, observations, ranked Metasploit candidates and advisories from that run appear as a
 graph. Permitted assets are initialized from the run's recorded targets for labeling and reports;
 you can add or import other targets on the graph afterward.

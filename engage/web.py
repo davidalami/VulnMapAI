@@ -11,6 +11,7 @@ A scan is started from the command line.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 from pathlib import Path
@@ -28,6 +29,7 @@ from engage import jobs as jobs_service
 from engage import settings as settings_service
 from engage import modules as modules_service
 from engage import reports as reports_service
+from engage import scans as scans_service
 from engage.core import (
     ApiError, Context, can, forbidden, get_user, invalid, not_found, now_iso, permissions_of,
 )
@@ -58,6 +60,10 @@ class EngageState:
         # saved in the UI is visible to the scan engine, which reads the environment.
         self.settings_file = (Path(data_file).parent / 'settings.json') if data_file else None
         settings_service.load_settings(self.settings_file)
+        # Single-user is the default: one local administrator, no role switching, no seeded names.
+        # A team deployment sets VULNMAPAI_SINGLE_USER=0 to bring the roles back.
+        self.single_user = (os.getenv('VULNMAPAI_SINGLE_USER') or '1').strip() != '0'
+        self.default_user_id = 'usr_admin' if self.single_user else None
         self.theme_script_hash = self._theme_hash()
         self.csp = CSP_TEMPLATE.format(
             inline=" 'sha256-{}'".format(self.theme_script_hash) if self.theme_script_hash else '')
@@ -137,7 +143,7 @@ def _current_user(state):
     Returns:
         dict: The user record.
     """
-    return get_user(state.ctx, request.cookies.get('engage_user'))
+    return get_user(state.ctx, request.cookies.get('engage_user') or state.default_user_id)
 
 
 def _session_payload(state, user):
@@ -245,6 +251,8 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
             'scanRuns': True,
             # Empty unless the saved workspace could not be read when the server started.
             'storageNotice': state.ctx.storage_notice,
+            # When true, the client hides role switching and the seeded identities.
+            'singleUser': state.single_user,
         }
         payload.update(discovery_service.discovery_capabilities())
         payload.update(execution_service.execution_capabilities())
@@ -528,6 +536,34 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def cancel_discovery(engagement_id, job_id):
         return ok(discovery_service.cancel_discovery(state.ctx, _current_user(state), engagement_id,
                                                      job_id))
+
+    # ---------------------------------------------------------------- scans (New scan)
+
+    @blueprint.route('/api/scans', methods=['POST'])
+    @guard
+    def create_and_scan():
+        return ok(scans_service.create_and_scan(state.ctx, _current_user(state), _json_body()), 201)
+
+    @blueprint.route('/api/engagements/<engagement_id>/scans', methods=['GET'])
+    @guard
+    def list_scans(engagement_id):
+        return ok(scans_service.list_scans(state.ctx, _current_user(state), engagement_id))
+
+    @blueprint.route('/api/engagements/<engagement_id>/scans', methods=['POST'])
+    @guard
+    def start_scan(engagement_id):
+        return ok(scans_service.start_scan(state.ctx, _current_user(state), engagement_id,
+                                           _json_body()), 201)
+
+    @blueprint.route('/api/engagements/<engagement_id>/scans/<job_id>', methods=['GET'])
+    @guard
+    def read_scan(engagement_id, job_id):
+        return ok(scans_service.read_scan(state.ctx, _current_user(state), engagement_id, job_id))
+
+    @blueprint.route('/api/engagements/<engagement_id>/scans/<job_id>/cancel', methods=['POST'])
+    @guard
+    def cancel_scan(engagement_id, job_id):
+        return ok(scans_service.cancel_scan(state.ctx, _current_user(state), engagement_id, job_id))
 
     # ---------------------------------------------------------------- module runs
 

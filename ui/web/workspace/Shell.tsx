@@ -11,6 +11,7 @@ import { AdoptRunDialog, NewEngagementDialog } from "../engage/Dialogs.tsx";
 import { EngageWorkspace, NoEngagement } from "../engage/EngageWorkspace.tsx";
 import { ReportPage } from "../report/findings-report-page.tsx";
 import { HealthPill, SettingsDialog } from "./SettingsDialog.tsx";
+import { NewScanDialog } from "./NewScanDialog.tsx";
 
 function useRoute(): Route {
   const [route, setRoute] = useState(() => parseRoute(location));
@@ -30,6 +31,7 @@ export function Shell() {
   const runs = useApp((s) => s.scanRuns);
   const [creating, setCreating] = useState(false);
   const [adopting, setAdopting] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [noticeHidden, setNoticeHidden] = useState(false);
 
@@ -57,6 +59,8 @@ export function Shell() {
 
   const current = app.engagements.find((e) => e.id === currentId) ?? null;
   const canCreate = app.permissions.includes("engagement.create");
+  const canScan = app.permissions.includes("import.run");
+  const singleUser = !!app.capabilities?.singleUser;
   const finishedRuns = runs.filter((r) => r.status === "completed" || r.status === "failed");
 
   if (route.mode === "report") {
@@ -69,7 +73,8 @@ export function Shell() {
       <header className="ws-top">
         <a className="ws-brand" href="#/engage" aria-label="VulnMapAI home"><span className="ws-brand__mark" aria-hidden="true"><Icon name="graph" size={16} /></span>VulnMapAI</a>
         <nav className="ws-header-actions" aria-label="Create engagement">
-          <Button small icon="plus" onClick={() => setCreating(true)} disabledReason={canCreate ? null : "Your role is not permitted to create engagements"}>New blank engagement</Button>
+          <Button small variant="primary" icon="crosshair" onClick={() => setScanning(true)} disabledReason={canScan ? null : "Your role is not permitted to start scans"}>New scan</Button>
+          <Button small icon="plus" onClick={() => setCreating(true)} disabledReason={canCreate ? null : "Your role is not permitted to create engagements"}>Blank engagement</Button>
           <Button small icon="upload" onClick={() => setAdopting(true)} disabledReason={canCreate && finishedRuns.length > 0 ? null : canCreate ? "No finished scan run has been written yet." : "Your role is not permitted to create engagements"}>From scan run…</Button>
         </nav>
         <Popover label="Engagements" trigger={(p) => (
@@ -97,6 +102,7 @@ export function Shell() {
         <span className="kit-grow" />
         <HealthPill onOpen={() => setSettingsOpen(true)} />
         <IconButton icon="wrench" label="Settings and health" onClick={() => setSettingsOpen(true)} />
+        {singleUser ? null : (
         <Popover label="Acting as" align="end" trigger={(p) => (
           <button type="button" className="ws-user" {...p} title="Switch role">
             <Icon name="user" size={15} /><span className="ws-user__name">{app.user!.name}</span><span className="ws-user__role">{titleCase(app.user!.role)}</span><Icon name="chevron-down" size={14} />
@@ -115,6 +121,7 @@ export function Shell() {
             </div>
           )}
         </Popover>
+        )}
         <IconButton icon={app.themePreference === "system" ? "panel" : app.theme === "dark" ? "moon" : "sun"}
           label={`Theme: ${app.themePreference}. Switch to ${THEME_NEXT[app.themePreference]}`} onClick={() => app.setTheme(THEME_NEXT[app.themePreference])} />
       </header>
@@ -128,14 +135,17 @@ export function Shell() {
         {route.mode !== "engage" ? <Loading label="Opening Engage…" />
           : currentId ? <EngageWorkspace key={currentId} engagementId={currentId} />
           : <NoEngagement
+            onScan={() => setScanning(true)}
             onCreate={() => setCreating(true)}
             onAdopt={() => setAdopting(true)}
+            canScan={canScan}
             canCreate={canCreate}
             canAdopt={finishedRuns.length > 0}
           />}
       </div>
       {creating ? <NewEngagementDialog onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); location.hash = `#/engage/${id}`; }} /> : null}
       {adopting ? <AdoptRunDialog onClose={() => setAdopting(false)} onCreated={(id) => { setAdopting(false); location.hash = `#/engage/${id}`; }} /> : null}
+      {scanning ? <NewScanDialog onClose={() => setScanning(false)} onStarted={(id) => { setScanning(false); location.hash = `#/engage/${id}`; }} /> : null}
       {settingsOpen ? <SettingsDialog onClose={() => setSettingsOpen(false)} /> : null}
       <Toasts />
     </div>

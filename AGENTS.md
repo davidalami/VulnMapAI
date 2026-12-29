@@ -80,6 +80,11 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
   saved view. Bump it when the automatic layout changes shape: a view saved under an older version
   is laid out afresh once, so a spacing or geometry change is not silently overridden by stale
   positions.
+- `engage/scans.py` is the New-scan flow: `POST /api/scans` creates an engagement and scans several
+ IP/CIDR targets into it through `orchestration/scan_service.py`; hostnames are refused and every bad
+ line is reported with its number. Per-host `engage/discovery.py` still scans a single existing node.
+ Single-user mode is the default (`VULNMAPAI_SINGLE_USER`, capability `singleUser`): the request
+ identity is the administrator and the UI hides role switching.
 - Two workspace operations touch the network, and both are closed vocabularies rather than
  command runners: `engage/discovery.py` (an nmap discovery run that now ranks Metasploit
  candidates and looks up advisories through the same `orchestration/scan_service.py` engine the

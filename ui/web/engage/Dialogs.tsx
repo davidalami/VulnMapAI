@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { GraphSnapshot, ImportJob } from "../../shared/contracts.ts";
 import { matchScope, parseIdentifier, parseScopeEntry, splitIdentifiers } from "../../shared/identifiers.ts";
-import { api, download, saveBlob, type AssetResult, type DiscoveryJob, type ModuleRunJob } from "../api.ts";
+import { api, download, saveBlob, type AssetResult, type DiscoveryJob, type ModuleRunJob, type ScanJob } from "../api.ts";
 import { useApp } from "../app-store.ts";
 import { formatBytes, formatDateTime, formatRelative, plural, shortHash, titleCase, toDateInput } from "../format.ts";
 import { Icon, KIND_ICON } from "../icons.tsx";
@@ -502,17 +502,18 @@ export function ExportDialog() {
 
 // ---------------------------------------------------------------- activity
 
-function JobChip({ status }: { status: DiscoveryJob["status"] }) {
+function JobChip({ status }: { status: string }) {
   return <Chip tone={status === "complete" ? "resolved" : status === "running" ? "warn" : "danger"}>{titleCase(status)}</Chip>;
 }
 
-const retryable = (status: DiscoveryJob["status"]) => status === "failed" || status === "interrupted" || status === "canceled";
+const retryable = (status: string) => status === "failed" || status === "interrupted" || status === "canceled";
 
 export function ActivityDialog() {
   const engagementId = useEngage((s) => s.engagementId)!;
   const imports = useEngage((s) => s.imports);
   const reports = useEngage((s) => s.reports);
   const discoveries = useEngage((s) => s.discoveries);
+  const scans = useEngage((s) => s.scans);
   const canScan = useApp((s) => s.permissions.includes("import.run"));
   const canRunModules = useApp((s) => s.permissions.includes("module.run"));
   const [moduleRuns, setModuleRuns] = useState<ModuleRunJob[]>([]);
@@ -527,14 +528,38 @@ export function ActivityDialog() {
     engage.upsertDiscovery(await api.startDiscovery(engagementId, { operationId: job.operationId, nodeId: job.nodeId, ...job.settings }));
     toast.ok(`Scanning ${job.identifier} again`);
   });
+  const retryEngagementScan = (job: ScanJob) => submit.run(async () => {
+    engage.upsertScan(await api.startScan(engagementId, { targetsText: job.targets.join("\n"), ...job.settings }));
+    toast.ok("Scanning again");
+  });
+  const cancelEngagementScan = (job: ScanJob) => submit.run(async () => {
+    engage.upsertScan(await api.cancelScan(engagementId, job.id));
+  });
 
   return (
     <Dialog title="Activity" subtitle="Scans, module runs, imports, report generation and the engagement's audit history." width={720} onClose={close} footer={<Button onClick={close}>Close</Button>}>
       <div className="kit-stack">
         {submit.error ? <ErrorBanner error={submit.error} /> : null}
+        {scans.length > 0 ? (
+          <section>
+            <h4>Scans ({scans.length})</h4>
+            <ul className="eg-activity">
+              {scans.map((job) => (
+                <li key={job.id}>
+                  <div className="kit-row"><strong className="kit-grow kit-break">{job.identifier}</strong><JobChip status={job.status} /></div>
+                  <div className="kit-small kit-muted">{job.targets.length} target{job.targets.length === 1 ? "" : "s"} · {job.settings.topPorts} ports · {job.error?.message ?? job.stage}</div>
+                  <div className="kit-row-wrap">
+                    {job.status === "running" ? <Button small busy={submit.busy} onClick={() => cancelEngagementScan(job)}>Cancel</Button> : null}
+                    {retryable(job.status) ? <Button small icon="refresh" busy={submit.busy} disabledReason={canScan ? null : "Your role is not permitted to start scans."} onClick={() => retryEngagementScan(job)}>Retry scan</Button> : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {discoveries.length > 0 ? (
           <section>
-            <h4>Scans ({discoveries.length})</h4>
+            <h4>Host discovery ({discoveries.length})</h4>
             <ul className="eg-activity">
               {discoveries.map((job) => (
                 <li key={job.id}>

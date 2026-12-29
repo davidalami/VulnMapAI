@@ -1,0 +1,150 @@
+"""Tests for the New-scan flow: paste targets, create an engagement, scan them into it.
+
+Targets are validated line by line, hostnames are refused, and a scan with no model key still
+produces ranked candidates and advisories through the shared engine.
+"""
+
+import time
+import types
+from pathlib import Path
+
+import pytest
+from flask import Flask
+
+from engage.core import ApiError, Context, get_user
+from engage.graph import read_graph
+from engage.scans import create_and_scan, parse_targets, start_scan
+from engage.web import create_engage_blueprint
+
+UI_ROOT = Path(__file__).resolve().parents[1] / 'ui'
+
+
+class FakeScanner:
+    """Two hosts running one service each; no network."""
+
+    observed_hosts = ['192.0.2.10', '192.0.2.11']
+    open_ports = [{'host': '192.0.2.10', 'port': 22, 'protocol': 'tcp'},
+                  {'host': '192.0.2.11', 'port': 22, 'protocol': 'tcp'}]
+    top_ports = 50
+    udp = False
+    ipv6 = False
+    output_dir = None
+
+    def execute_scan(self):
+        for host in ('192.0.2.10', '192.0.2.11'):
+            yield {'host': host, 'port': 22, 'protocol': 'tcp', 'name': 'ssh',
+                   'product': 'OpenSSH', 'version': '9.6p1', 'script': {}, 'cpe': ''}
+
+
+@pytest.fixture()
+def store(tmp_path, monkeypatch):
+    monkeypatch.setattr('config.REPORT_DIR', tmp_path / 'report')
+    monkeypatch.setattr('orchestration.pentest.lookup_advisories',
+                        lambda *a, **k: types.SimpleNamespace(records=[], reason='', match=''))
+    for name in ('LLM_URL', 'LLM_KEY', 'BASETEN_API_KEY'):
+        monkeypatch.delenv(name, raising=False)
+    return Context()
+
+
+def _wait(store, engagement_id, job_id, seconds=15):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        job = store.db['engagements'][engagement_id]['scans'][job_id]
+        if job['status'] != 'running':
+            return job
+        time.sleep(0.05)
+    raise AssertionError('the scan did not finish')
+
+
+# ---------------------------------------------------------------- target parsing
+
+
+def test_targets_are_parsed_with_comments_dedup_and_line_numbered_rejects():
+    accepted, rejected = parse_targets({'targetsText':
+        '10.0.0.5\n# a comment\n10.0.0.0/24\n10.0.0.5\nscanme.example.test  # bad\n\n'})
+    assert accepted == ['10.0.0.5/32', '10.0.0.0/24']
+    assert len(rejected) == 1
+    assert rejected[0]['line'] == 5 and rejected[0]['input'] == 'scanme.example.test'
+    assert 'hostname' in rejected[0]['reason'].lower()
+
+
+# ---------------------------------------------------------------- the scan
+
+
+def test_a_new_scan_creates_an_engagement_and_fills_its_graph(store):
+    admin = get_user(store, 'usr_admin')
+    result = create_and_scan(store, admin, {'targetsText': '192.0.2.10\n192.0.2.11',
+                                            'topPorts': 50}, scanner=FakeScanner())
+    engagement_id = result['engagementId']
+    assert result['scan']['status'] == 'running'
+    assert result['scan']['targets'] == ['192.0.2.10/32', '192.0.2.11/32']
+
+    job = _wait(store, engagement_id, result['scan']['id'])
+    assert job['status'] == 'complete', job.get('error')
+    nodes = read_graph(store, admin, engagement_id)['nodes']
+    services = [n for n in nodes if n['entityKind'] == 'service']
+    assert {n['entity']['host'] if 'host' in n['entity'] else None for n in services}  # services exist
+    assert len(services) == 2, 'both hosts were scanned into the one engagement'
+
+
+def test_a_hostname_target_is_refused_before_anything_runs(store):
+    admin = get_user(store, 'usr_admin')
+    with pytest.raises(ApiError) as caught:
+        create_and_scan(store, admin, {'targets': ['app.example.test']}, scanner=FakeScanner())
+    assert caught.value.status == 422
+    assert caught.value.details['rejected'][0]['input'] == 'app.example.test'
+
+
+def test_the_port_count_is_bounded(store):
+    admin = get_user(store, 'usr_admin')
+    engagement = create_and_scan(store, admin, {'targets': ['192.0.2.10'], 'topPorts': 50},
+                                 scanner=FakeScanner())['engagementId']
+    _wait(store, engagement, list(store.db['engagements'][engagement]['scans'])[0])
+    for bad in (0, 99999, 'lots', 1.5, True):
+        with pytest.raises(ApiError) as caught:
+            start_scan(store, admin, engagement, {'targets': ['192.0.2.10'], 'topPorts': bad},
+                       runner=lambda *a: None)
+        assert caught.value.status == 422
+
+
+def test_a_canceled_scan_leaves_the_engagement_usable(store):
+    admin = get_user(store, 'usr_admin')
+    started = {}
+
+    def slow_runner(run, request):
+        started['hit'] = True
+        raise __import__('orchestration.scan_service', fromlist=['ScanCancelled']).ScanCancelled('x')
+
+    result = create_and_scan(store, admin, {'targets': ['192.0.2.10']}, runner=slow_runner)
+    job = _wait(store, result['engagementId'], result['scan']['id'])
+    assert job['status'] == 'canceled'
+
+
+# ---------------------------------------------------------------- single-user mode
+
+
+def _client(tmp_path, single_user=True, monkeypatch=None):
+    monkeypatch.setenv('VULNMAPAI_SINGLE_USER', '1' if single_user else '0')
+    application = Flask(__name__)
+    application.register_blueprint(create_engage_blueprint(
+        ui_root=UI_ROOT, data_file=tmp_path / 'engage-db.json', report_root=tmp_path / 'report'))
+    return application.test_client()
+
+
+def test_single_user_mode_acts_as_the_administrator_and_advertises_itself(tmp_path, monkeypatch):
+    client = _client(tmp_path, single_user=True, monkeypatch=monkeypatch)
+    assert client.get('/api/session').get_json()['user']['role'] == 'administrator'
+    assert client.get('/api/capabilities').get_json()['singleUser'] is True
+
+
+def test_team_mode_keeps_the_seeded_operator_default(tmp_path, monkeypatch):
+    client = _client(tmp_path, single_user=False, monkeypatch=monkeypatch)
+    assert client.get('/api/session').get_json()['user']['role'] == 'operator'
+    assert client.get('/api/capabilities').get_json()['singleUser'] is False
+
+
+def test_the_scan_route_refuses_a_hostname_over_http(tmp_path, monkeypatch):
+    client = _client(tmp_path, single_user=True, monkeypatch=monkeypatch)
+    response = client.post('/api/scans', json={'targets': ['scanme.example.test']})
+    assert response.status_code == 422
+    assert response.get_json()['error']['details']['rejected']

@@ -15,6 +15,7 @@ INTERRUPTED = 'interrupted'
 DISCOVERY_MESSAGE = 'The server stopped while this scan was running. No results were imported.'
 MODULE_MESSAGE = ('The server stopped while this module was running. It may already have reached the '
                   'target, so check the target before running it again.')
+SCAN_MESSAGE = 'The server stopped while this scan was running. No results were imported.'
 
 
 def recover_interrupted_jobs(ctx, report_root=None):
@@ -33,7 +34,8 @@ def recover_interrupted_jobs(ctx, report_root=None):
     """
     recovered = 0
     for doc in ctx.db['engagements'].values():
-        for collection, message in (('discoveries', DISCOVERY_MESSAGE), ('moduleRuns', MODULE_MESSAGE)):
+        for collection, message in (('discoveries', DISCOVERY_MESSAGE), ('scans', SCAN_MESSAGE),
+                                    ('moduleRuns', MODULE_MESSAGE)):
             for job in (doc.get(collection) or {}).values():
                 if job.get('status') != 'running':
                     continue
