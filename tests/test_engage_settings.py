@@ -95,6 +95,10 @@ def test_health_names_required_checks_and_the_features_the_rest_affect(clean, tm
     assert report['ok'] == (not report['blocking'])
 
 
+@pytest.mark.skipif(
+    hasattr(os, 'geteuid') and os.geteuid() == 0,
+    reason='root bypasses directory permissions, so a read-only dir is still writable',
+)
 def test_health_blocks_when_the_data_directory_is_not_writable(clean, tmp_path):
     blocked = tmp_path / 'ro'
     blocked.mkdir()

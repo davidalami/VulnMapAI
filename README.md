@@ -20,10 +20,14 @@ One command gets a browser-only scanner, with the UI built in and access protect
 ./launch.sh          # macOS/Linux — starts VulnMapAI and opens the browser at its access link
 ```
 
-On Windows, run `launch.ps1` in PowerShell. Both start `docker compose`, wait for health, and open
-the one-time access link the server prints. State (scan runs, the workspace, settings) lives on the
-`vulnmapai-data` volume; the port is published on `127.0.0.1` only. To scan a practice target, start
-the optional demo with `docker compose --profile demo up -d` and scan its container address.
+On Windows, run `launch.ps1` in PowerShell. The first run builds the image from this checkout (a
+few minutes — there is nothing to pull); later runs start instantly. Both scripts then wait for
+health and open the one-time access link the server prints. State (scan runs, the workspace,
+settings) lives on the `vulnmapai-data` volume; the port is published on `127.0.0.1` only. To scan a
+practice target, start the optional demo with `docker compose --profile demo up -d` and scan its
+container address.
+
+Prefer plain Compose? `docker compose up -d --build` does the same build-then-start.
 
 ## Getting Started (from source)
 
@@ -192,12 +196,16 @@ action.
 
 ### Docker
 
-`build/final_image/Dockerfile` is multi-stage: a Node stage runs `npm ci` and `npm run build`, and
-the application image copies the built `ui/dist` in, so a container serves `/engage` fully styled
-with no Node at runtime. The image sets `VULNMAPAI_DATA_DIR=/data` (mount a volume there),
-`VULNMAPAI_HOST=0.0.0.0` (so the published port is reachable) and `VULNMAPAI_AUTH=local`. Prefer the
-`compose.yml` and `launch.sh`/`launch.ps1` above; they wire the volume, the loopback port and the
-access link for you.
+`build/final_image/Dockerfile` is one self-contained, multi-stage build — no pre-published base
+image to pull first, and nothing compiled from source. A Node stage runs `npm ci` and `npm run
+build`; the application stage (`--target app`) starts from `kalilinux/kali-rolling`, installs nmap,
+metasploit-framework and Python from Kali's own packages, `pip install`s the requirements into a
+venv, and copies the built `ui/dist` in — so a container serves `/engage` fully styled with no Node
+at runtime. The image sets `VULNMAPAI_DATA_DIR=/data` (mount a volume there), `VULNMAPAI_HOST=0.0.0.0`
+(so the published port is reachable) and `VULNMAPAI_AUTH=local`. A `test` stage
+(`docker build --target test …`) runs the offline test suite inside the image. Prefer the
+`compose.yml` and `launch.sh`/`launch.ps1` above; they build the image, then wire the volume, the
+loopback port and the access link for you.
 
 ### Building and testing the client
 

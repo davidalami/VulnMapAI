@@ -14,6 +14,12 @@ fi
 
 compose() { if docker compose version >/dev/null 2>&1; then docker compose "$@"; else docker-compose "$@"; fi; }
 
+# Build the image from this checkout the first time (no image is published to pull).
+if ! docker image inspect vulnmapai:latest >/dev/null 2>&1; then
+  echo "Building VulnMapAI (first run only; this takes a few minutes)…"
+  compose build
+fi
+
 echo "Starting VulnMapAI…"
 compose up -d
 

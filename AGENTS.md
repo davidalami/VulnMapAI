@@ -12,7 +12,7 @@ not test web apps, APIs, or source trees.
 cd ui && npm ci && npm run build && cd ..
 .venv/bin/python main.py        # serves http://127.0.0.1:1337 ; open the access link it prints
 # Or, with Docker, the whole thing in one command:
-./launch.sh                     # or docker compose up -d
+./launch.sh                     # or docker compose up -d --build
 ```
 
 `main.py` only starts the web server; the listen address and port come from the environment
@@ -99,10 +99,17 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
 - The client source is `ui/`. Rebuild it with `cd ui && npm run build` after any change there.
   `ui/dist/` is gitignored, so a fresh checkout needs that build before `/engage` will load. The
   Docker image builds it in a Node stage, so a container needs no local build.
-- Packaging: `compose.yml` publishes `127.0.0.1:1337` with a health check and the `vulnmapai-data`
-  volume; `launch.sh`/`launch.ps1` start it and open the access link. All mutable state lives under
-  `VULNMAPAI_DATA_DIR` (`config.DATA_DIR`, default the checkout). `GET /api/health` is exempt from the
-  auth gate so a container health check works. The server runs threaded in one process.
+- Packaging: `build/final_image/Dockerfile` is one self-contained build (no pre-published base
+  image, nothing compiled from source): a Node stage builds the client, and the `app` stage starts
+  from `kalilinux/kali-rolling`, apt-installs nmap/metasploit-framework/python3/openvpn and
+  pip-installs the requirements into a venv at `/opt/venv`. It `COPY . .` so adding or renaming a
+  package never breaks the build. A `test` stage (`--target test`) runs the offline suite; `app` is
+  the default stage. `compose.yml` builds that stage (`target: app`, image `vulnmapai:latest`) and
+  publishes `127.0.0.1:1337` with a health check and the `vulnmapai-data` volume; `launch.sh`/
+  `launch.ps1` build the image on first run, then start it and open the access link. All mutable
+  state lives under `VULNMAPAI_DATA_DIR` (`config.DATA_DIR`, default the checkout). `GET /api/health`
+  is exempt from the auth gate so a container health check works. The server runs threaded in one
+  process.
 - `report/engage-db.json` is the workspace database and is not tracked.
 - `report/settings.json` holds endpoints and keys set from the UI (`engage/settings.py`), written
   owner-only and not tracked. A value already in the real environment wins and is read-only in the

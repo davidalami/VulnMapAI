@@ -8,6 +8,12 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 }
 try { docker info *> $null } catch { Write-Error "Docker is not running. Start Docker Desktop, then run this again."; exit 1 }
 
+# Build the image from this checkout the first time (no image is published to pull).
+if (-not (docker image inspect vulnmapai:latest 2>$null)) {
+  Write-Host "Building VulnMapAI (first run only; this takes a few minutes)…"
+  docker compose build
+}
+
 Write-Host "Starting VulnMapAI…"
 docker compose up -d
 

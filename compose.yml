@@ -1,18 +1,20 @@
 # VulnMapAI — one command to a browser-only scanner.
 #
-#   docker compose up -d            # start (pulls the published image, or `--build` to build it)
-#   ./launch.sh                     # start and open the browser at the access link
+#   docker compose up -d --build    # build the image from this checkout, then start it
+#   ./launch.sh                     # build if needed, start, and open the access link
 #
+# The image is built locally from build/final_image/Dockerfile; there is nothing to pull.
 # The port is published on 127.0.0.1 only, and access protection is on (local token mode): the
 # server prints an "Open: http://127.0.0.1:1337/auth?token=…" line that grants a session. All
 # mutable state lives on the named volume, never in the image.
 
 services:
   vulnmapai:
-    image: quantumcrack/vulnmapai-final:latest
+    image: vulnmapai:latest
     build:
       context: .
       dockerfile: build/final_image/Dockerfile
+      target: app
     ports:
       - "127.0.0.1:1337:1337"
     volumes:

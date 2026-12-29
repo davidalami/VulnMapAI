@@ -27,9 +27,9 @@ jobs:
 
         export DOCKER_BUILDKIT=1
 
-        # with the new target, test the pytest works
+        # run the offline test suite inside the image (the `test` stage)
         docker build -f build/final_image/Dockerfile --target test -t test-vulmap-works:latest .
         docker rmi test-vulmap-works:latest
 
-        # build the image aswell, in case more steps arise
-        docker build -f build/final_image/Dockerfile -t vulnmapai:latest .
+        # build the shippable application image (the `app` stage)
+        docker build -f build/final_image/Dockerfile --target app -t vulnmapai:latest .
