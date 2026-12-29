@@ -4,7 +4,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from attack.scope import normalize_host
+from recon.scope import normalize_host
 from constants import CoverageConstants, PenetrationTesterConstants
 
 # The run record is not a service report. Viewers and listings skip this name.

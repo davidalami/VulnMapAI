@@ -13,6 +13,7 @@ import { EngageWorkspace, NoEngagement } from "../engage/EngageWorkspace.tsx";
 import { ReportPage } from "../report/findings-report-page.tsx";
 import { HealthPill, SettingsDialog } from "./SettingsDialog.tsx";
 import { NewScanDialog } from "./NewScanDialog.tsx";
+import { CompareDialog } from "./CompareDialog.tsx";
 
 function useRoute(): Route {
   const [route, setRoute] = useState(() => parseRoute(location));
@@ -34,6 +35,7 @@ export function Shell() {
   const [adopting, setAdopting] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [comparing, setComparing] = useState(false);
   const [noticeHidden, setNoticeHidden] = useState(false);
 
   useEffect(() => { void useApp.getState().boot(); }, []);
@@ -77,6 +79,7 @@ export function Shell() {
           <Button small variant="primary" icon="crosshair" onClick={() => setScanning(true)} disabledReason={canScan ? null : "Your role is not permitted to start scans"}>New scan</Button>
           <Button small icon="plus" onClick={() => setCreating(true)} disabledReason={canCreate ? null : "Your role is not permitted to create engagements"}>Blank engagement</Button>
           <Button small icon="upload" onClick={() => setAdopting(true)} disabledReason={canCreate && finishedRuns.length > 0 ? null : canCreate ? "No finished scan run has been written yet." : "Your role is not permitted to create engagements"}>From scan run…</Button>
+          <Button small icon="layers" onClick={() => setComparing(true)} disabledReason={finishedRuns.length > 1 ? null : "Two finished runs are needed to compare."}>Compare runs</Button>
         </nav>
         <Popover label="Engagements" trigger={(p) => (
           <button type="button" className="ws-engsel" {...p}>
@@ -149,6 +152,7 @@ export function Shell() {
       {adopting ? <AdoptRunDialog onClose={() => setAdopting(false)} onCreated={(id) => { setAdopting(false); location.hash = `#/engage/${id}`; }} /> : null}
       {scanning ? <NewScanDialog onClose={() => setScanning(false)} onStarted={(id) => { setScanning(false); location.hash = `#/engage/${id}`; }} /> : null}
       {settingsOpen ? <SettingsDialog onClose={() => setSettingsOpen(false)} /> : null}
+      {comparing ? <CompareDialog onClose={() => setComparing(false)} /> : null}
       <Toasts />
     </div>
   );

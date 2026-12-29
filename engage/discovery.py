@@ -7,7 +7,7 @@ scanner the command line uses. Nothing here accepts a command string, a raw nmap
 arbitrary scan target from the model.
 
 What it does *not* do is exploit anything. The run finds open ports, then detects versions and
-runs the discovery script category — the same passes `main.py --scope` runs. It writes a normal
+runs the discovery script category — the same two passes every scan runs. It writes a normal
 run directory under `report/`, which the workspace then imports through the ordinary pipeline,
 so a discovery result is indistinguishable from a scan the operator started by hand.
 """

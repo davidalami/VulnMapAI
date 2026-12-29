@@ -398,6 +398,19 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def templates():
         return ok(list(reports_service.TEMPLATES))
 
+    @blueprint.route('/api/scan-runs/compare', methods=['GET'])
+    @guard
+    def compare_scan_runs():
+        from orchestration.compare import compare_runs
+        left = request.args.get('left')
+        right = request.args.get('right')
+        if not left or not right or left == right:
+            raise invalid('Choose two different runs to compare.')
+        try:
+            return ok(compare_runs(state.report_root, left, right))
+        except (FileNotFoundError, ValueError):
+            raise not_found()
+
     @blueprint.route('/api/scan-runs', methods=['GET'])
     @guard
     def scan_runs():

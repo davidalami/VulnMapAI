@@ -59,115 +59,23 @@ NVD allows 5 requests per 30 seconds without a key. Lookups run until that windo
 ### Candidate ranking
 Exploit suggestions are ordered by Baseten mammoth, a decision model. This is not a Chat Completions call. VulnMapAI POSTs the discovered service and each shortlisted module to `https://inference.baseten.co/v1/systemone` and reads a yes-probability for each module. A module is kept when that probability is at least 0.5, then sorted highest first.
 
-The shortlist is still the local module index: a module is sent only when its name or description mentions the discovered service. Product labels and module text rarely agree word for word — nmap reports `OpenSSH` while a module says `SSH`, and `Samba smbd` matches nothing as one string — so the label's parts are matched too, against module names and paths only. A part the index itself uses as a path segment (`ssh`, `ftp`, `smb`) is kept; a part that names a category (`http`, which most modules are filed under) is not. The index is larger than one request (128 questions), and the model is not allowed to name a module path of its own. `version_confirmed` stays a text match against the module. A high probability does not authorize execution. `--authorize-module` and that version match are still required before anything runs.
+The shortlist is still the local module index: a module is sent only when its name or description mentions the discovered service. Product labels and module text rarely agree word for word — nmap reports `OpenSSH` while a module says `SSH`, and `Samba smbd` matches nothing as one string — so the label's parts are matched too, against module names and paths only. A part the index itself uses as a path segment (`ssh`, `ftp`, `smb`) is kept; a part that names a category (`http`, which most modules are filed under) is not. The index is larger than one request (128 questions), and the model is not allowed to name a module path of its own. `version_confirmed` stays a text match against the module. A high probability does not authorize execution. Running a module from the workspace, and that version match, are still required before anything runs.
 
 Set `BASETEN_API_KEY` in `.env`. `BASETEN_MODEL` defaults to `decision-models/baseten-mammoth-27b-latest`. Each question fits in the model's 16,000-token context. Input is billed at $0.10 per million tokens; the answer is not billed. If the key is missing, or the request fails, ranking falls back to the local name/description score and the scan continues.
 
-### Usage
-#### For hackers:
-- Run the image (command crafted to use against HackTheBox/TryHackMe machines)
-```
-docker run -it \
-    --env-file .env \
-     -v $(pwd):/app \
-    --sysctl net.ipv6.conf.all.disable_ipv6=0 \
-    --cap-add NET_ADMIN \
-    --cap-add SYS_MODULE \
-    --device /dev/net/tun:/dev/net/tun \
-    -e VULNMAPAI_HOST=0.0.0.0 \
-    --entrypoint=/bin/bash -p 127.0.0.1:1337:1337 quantumcrack/vulnmapai-final:latest
-```
-- Run `tmux`, then `openvpn lab_your_username.ovpn`, then `Ctrl+b` and `d`, you should be back to the main terminal
-- Run ```python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500```. Happy hacking!
+### Using VulnMapAI
 
-#### For developers:
-- Clone the project and change directory ```git clone https://github.com/davidalami/VulnMapAI.git && cd ./VulnMapAI```
-- Build the image ```DOCKER_BUILDKIT=1 docker build -f build/final_image/Dockerfile -t quantumcrack/vulnmapai-final:latest .```
-- Run the image in interactive mode, passing your LLM settings via the `.env` file (see [LLM configuration](#llm-configuration))
-```docker run -it --entrypoint=/bin/bash --env-file .env  -v $(pwd):/app -e VULNMAPAI_HOST=0.0.0.0 -p 127.0.0.1:1337:1337 quantumcrack/vulnmapai-final:latest ```
-- Pass an IP or CIDR with `--scope`, like ```python main.py --scope 127.0.0.1 --top_ports 500``` and make yourself a coffee!
+Everything happens in the browser; there is no command line. Start the app (see
+[Quickstart](#quickstart-docker) or [Running it](#running-it)), open the workspace, and:
 
-#### Active exploitation (opt-in)
-Two passes, so you never guess module paths:
+1. **New scan** — paste the IPs or CIDRs you are authorized to scan, pick a depth, confirm, start.
+2. Watch services, advisories and ranked Metasploit candidates appear as the scan runs.
+3. Inspect a finding, discuss it in **Chat**, and — when you choose to — run an approved module.
+4. Generate a report, or **Compare runs** to see what changed between two scans.
 
-1. **Discover (default):** no `--authorize-module` — scans and ranks candidates ([Candidate ranking](#candidate-ranking)) into the report at http://localhost:1337/, but launches nothing.
-   ```
-   python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500
-   ```
-2. **Authorize:** copy a candidate's path (shown as `module/path [version-confirmed]`) and re-run to execute it (repeatable), or authorize every eligible ranked candidate at once:
-   ```
-   python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500 --authorize-module unix/ftp/proftpd_modcopy_exec
-   python main.py --scope TRYHACKME_MACHINE_IP --top_ports 500 --authorize-all-modules
-   ```
-Only version-confirmed exploits and ranked auxiliaries are executed. `--authorize-all-modules` cannot be combined with `--authorize-module`.
-
-#### Accessing the report
-Once the scanning process completes, the web application powered by Flask becomes accessible.
-You can view the generated report by opening your web browser and navigating to http://localhost:1337/.
-The server has no login and can launch modules, so it listens on `127.0.0.1` only. Set `VULNMAPAI_HOST` to listen elsewhere, and do that only on a network you trust. Inside a container it must be `0.0.0.0`; publish the port as `127.0.0.1:1337:1337` to keep it on your machine.
-The page lists every scan kept under `report/` and opens the latest. Each scan is its own directory: `run.json` records the targets, the start and finish times, and a status of `running`, `completed`, or `failed`. It also records one coverage row per host the scan checked, including a host with no open ports, and a summary written from those rows and the stored advisories. Each row says which ports were requested, which were open, whether the advisory lookup ran or was skipped and why, and whether ranking used Baseten or the local heuristic. Each TCP service is a `<host>_<port>.json` file, and each UDP service is a `<host>_<port>_udp.json` file, written only after its contents are complete. The same directory keeps the nmap XML from both scan passes. Older scans stay on disk. Pass `--no-serve` to write the run and exit instead of leaving the viewer up. The process exits 0 when the scan finished and non-zero when it failed.
-
-To reopen a saved scan without scanning again:
-
-```
-python main.py --serve
-python main.py --serve 20261220T095419439000Z
-```
-
-`--serve` does not take `--scope`. The page lists earlier runs with start, targets, and status. Compare two runs to see ports that opened or closed, versions that changed, advisories that appeared or disappeared, and modules that became version-confirmed or stopped matching.
-
-A scan finds open ports first, with a host timeout and a retry cap, then runs version detection and scripts only on those ports, with a script timeout. `--udp` and `--ipv6` are off by default and use the same bounds. An IPv6 `--scope` is refused unless `--ipv6` is set. After the banner, a follow-up check runs only when its name is on the fixed allowlist and nmap already named a matching service on that host and port. The model does not supply the nmap command.
-
-#### Asking questions about a report
-Each report page has an **Ask about this report** form. Type a question and the answer appears inline,
-without reloading the page. Answers are generated by the same LLM configured through `LLM_URL`/`LLM_KEY`,
-using only the report you are looking at as context, so nothing about your scan leaves the machine beyond
-that one configured endpoint. If no LLM is configured the form reports that Q&A is unavailable and the
-report itself still renders normally.
-
-#### Interactive attack mode
-Instead of one batch pass, you can drive the assessment in natural language while keeping control of
-what actually runs:
-```
-python main.py --interactive --scope 10.10.10.0/24
-```
-Then just describe what you want:
-```
-attack> scan the box
-attack> what did you find?
-attack> list exploits for 10.10.10.5:21
-attack> run the proftpd module
-```
-
-How the safety model works:
-
-- **You define the scope, not the model.** `--scope` is required and accepts CIDRs/IPs (repeatable).
-  Every action is checked against it, and anything outside it is refused outright rather than offered
-  for confirmation. Hostnames are rejected because a DNS lookup could point outside the scope.
-- **The model only proposes.** Its reply must be one JSON action from a closed vocabulary
-  (`scan`, `suggest_exploits`, `run_exploit`, `summarize`, `finish`). There is no free-form command and
-  no shell is ever built, so a prompt injection can at worst produce a refusal.
-- **Every action passes a deterministic policy.** The executor re-checks the policy itself before acting,
-  so the guarantee does not depend on the caller.
-- **Execution stays opt-in.** `run_exploit` only works for modules you named with `--authorize-module`,
-  the discovered version must confirm the module applies, and by default each action is shown for a
-  `y/N` confirmation (default is No).
-- **`--auto-approve`** skips the confirmation prompt for in-scope actions. The scope and the module
-  allowlist are still enforced, because those are authorizations you gave up front.
-
-```
-python main.py --interactive --scope 10.10.10.0/24 --authorize-module unix/ftp/proftpd_modcopy_exec
-```
-
-#### Use from a coding agent
-
-Claude Code, Cursor, and Codex can run a scan or an interactive assessment without you typing the commands. From this repo, or from another project:
-
-```bash
-npx skills add davidalami/VulnMapAI
-```
-
-Agents working in this checkout also read [AGENTS.md](AGENTS.md). The default skill is a batch scan that writes a run directory under `report/`. The interactive loop is a separate skill and waits for confirmation before each network action.
+Active exploitation is always opt-in and per-action: a module runs only when you name it and
+confirm it, and the chat pauses for your approval before any live action. See
+[What you can do from the GUI](#what-you-can-do-from-the-gui) below.
 
 ## Engage workspace (GUI)
 
@@ -212,22 +120,8 @@ Node 18.19 or newer is required (`ui/package.json` states it). Then start the se
 page:
 
 ```bash
-.venv/bin/python main.py --serve
-# open http://localhost:1337/engage
-```
-
-`--serve` never scans. It opens the viewer on the latest run, or the run id you name (the
-directory name under `report/`, not a path):
-
-```bash
-.venv/bin/python main.py --serve 20261222T070551360051Z
-```
-
-To scan and then land in the workspace in one go, run a batch scan without `--no-serve`; the
-viewer stays up when the scan finishes:
-
-```bash
-.venv/bin/python main.py --scope 10.10.10.0/24 --top_ports 500
+.venv/bin/python main.py
+# then open the access link it prints, e.g. http://127.0.0.1:1337/auth?token=…
 ```
 
 If you skip the build, `/engage` still returns the HTML shell but `app.js` and `app.css` are 404,

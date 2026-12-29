@@ -305,15 +305,13 @@ def test_a_restart_is_explained_and_the_interrupted_scan_can_be_retried(browser,
         page.close()
 
 
-def test_the_workspace_never_offers_to_start_a_scan(browser, server):
-    """The page lists no discovery action, because scanning is a command-line decision."""
+def test_the_workspace_offers_to_start_a_scan(browser, server):
+    """Scanning is now a first-class workspace action: the New-scan button is on the page."""
     _build_client()
     page = browser.new_page()
     try:
         page.goto('{}/engage'.format(server))
         page.wait_for_selector('.ws-brand', timeout=20000)
-        body = page.inner_text('body').lower()
-        for forbidden in ('run scan', 'start scan', 'execute exploit', 'run exploit'):
-            assert forbidden not in body
+        assert page.query_selector('button:has-text("New scan")') is not None
     finally:
         page.close()

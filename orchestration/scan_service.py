@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 
-from attack.scope import ScopeError, TargetScope
+from recon.scope import ScopeError, TargetScope
 from orchestration.pentest import PenetrationTester, ScanCancelled
 
 __all__ = ['ScanCancelled', 'dedupe_networks', 'run_scan']
@@ -20,7 +20,7 @@ def dedupe_networks(networks):
     """
     Drops duplicate and already-contained networks from a parsed scope.
 
-    Two `--scope 10.0.0.0/24` entries, or a host that falls inside a network also named, would
+    Two identical target entries, or a host that falls inside a network also named, would
     otherwise be scanned twice. The widest network that covers an address is kept, and ordering is
     preserved so the result is stable.
 

@@ -43,19 +43,18 @@ pinned by tests in the main suite. When changing one, change the other.
 Start the Python application from the repository root, then open the workspace:
 
 ```bash
-.venv/bin/python main.py --scope <ip-or-cidr> --top_ports 500
-# or, to open a saved run without scanning:
-.venv/bin/python main.py --serve
+.venv/bin/python main.py
 ```
 
-`http://localhost:1337/engage` is the workspace; `http://localhost:1337/` is the original scan
-viewer.
+Then open the access link it prints (e.g. `http://127.0.0.1:1337/auth?token=…`).
+`http://localhost:1337/engage` is the workspace; `/` redirects to it. Scanning happens in the
+browser — there is no command-line scan.
 
-## What the client does not do
+## What the client does
 
-It never starts a scan, and the API it calls has no command or execution route. Discovery is
-listed as unavailable and the workspace reads the results a run already wrote. That boundary is
-deliberate: scanning is a command-line decision with its own scope and authorization flags.
+It starts scans, runs approved discovery and one named Metasploit module at a time, discusses a
+node with the model (which pauses for approval before any live action), and builds reports. There
+is no shell or free-form command route.
 
 ## Identity
 

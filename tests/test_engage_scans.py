@@ -148,3 +148,30 @@ def test_the_scan_route_refuses_a_hostname_over_http(tmp_path, monkeypatch):
     response = client.post('/api/scans', json={'targets': ['scanme.example.test']})
     assert response.status_code == 422
     assert response.get_json()['error']['details']['rejected']
+
+
+def _finished_run(root, run_id_targets, open_ports):
+    """Writes one finished run with the given open ports, for compare tests."""
+    from orchestration.run_store import create_scan_run
+    run = create_scan_run(root, [run_id_targets])
+    coverage = [{'host': '10.0.0.5', 'ports_requested': 100, 'protocols': ['tcp'],
+                 'ports_open': [{'port': p, 'protocol': 'tcp'} for p in open_ports], 'services': []}]
+    run.finish('completed', advisories={}, coverage=coverage, summary='')
+    return run.id
+
+
+def test_compare_runs_reports_what_opened_between_two_runs(tmp_path, monkeypatch):
+    report_root = tmp_path / 'report'
+    earlier = _finished_run(report_root, '10.0.0.5', [80])
+    import time as _t
+    _t.sleep(0.01)
+    later = _finished_run(report_root, '10.0.0.5', [80, 443])
+    client = _client(tmp_path, single_user=True, monkeypatch=monkeypatch)
+
+    diff = client.get('/api/scan-runs/compare?left={}&right={}'.format(earlier, later))
+    assert diff.status_code == 200
+    opened = diff.get_json()['ports_opened']
+    assert [row['port'] for row in opened] == [443]
+    # The same run twice, or an unknown run, is refused.
+    assert client.get('/api/scan-runs/compare?left={0}&right={0}'.format(earlier)).status_code == 422
+    assert client.get('/api/scan-runs/compare?left=nope&right={}'.format(later)).status_code == 404

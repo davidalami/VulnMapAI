@@ -1,53 +1,34 @@
 # VulnMapAI — Agent Guide
 
-This file is for coding agents that run VulnMapAI or work in this repo. VulnMapAI scans hosts with nmap, ranks Metasploit candidates, and writes a JSON report. It does not test web apps, APIs, or source trees.
+This file is for coding agents working in this repo. VulnMapAI is a **browser-only** tool: it scans
+hosts with nmap, ranks Metasploit candidates, looks up advisories, and curates the results in the
+Engage workspace. There is no command-line scan or report viewer, and no installable skills. It does
+not test web apps, APIs, or source trees.
 
-Installable workflows, for this checkout or another project:
-
-```bash
-npx skills add davidalami/VulnMapAI
-```
-
-- `scan-with-vulnmapai` — unattended scan. This is the default. Full steps in `skills/scan-with-vulnmapai/SKILL.md`.
-- `interactive-assessment-with-vulnmapai` — conversational loop with a confirmation prompt. Use it only when the user asks for that loop. Full steps in `skills/interactive-assessment-with-vulnmapai/SKILL.md`.
-
-Run both commands from a VulnMapAI checkout. `LLM_URL` and `LLM_KEY` must already be in `.env`. During a batch scan a missing value blocks on `input()` while the first report is prepared. During an interactive session the planner prints that it could not be reached and takes no action.
-
-## Batch scan
+## Running it
 
 ```bash
-.venv/bin/python main.py --scope <ip-or-cidr> --top_ports 500
+# From a checkout (build the client once):
+cd ui && npm ci && npm run build && cd ..
+.venv/bin/python main.py        # serves http://127.0.0.1:1337 ; open the access link it prints
+# Or, with Docker, the whole thing in one command:
+./launch.sh                     # or docker compose up -d
 ```
 
-`--scope` is required. Repeat it for more than one network. It accepts IPs and CIDRs and rejects hostnames. Do not pass positional targets. The scan finds open ports first, then runs version detection and scripts only on those ports. `--udp` and `--ipv6` are off unless passed. An IPv6 `--scope` needs `--ipv6`.
+`main.py` only starts the web server; the listen address and port come from the environment
+(`VULNMAPAI_HOST`, loopback by default; `config.SERVER_PORT`). Scanning, exploitation, chat and
+reports all happen in the browser. `LLM_URL`/`LLM_KEY` are optional and set in the UI (Settings) or
+the environment; a scan still produces advisories and ranked modules with no model configured.
 
-Use `python` only when `.venv/bin/python` is absent. If `nmap` is missing, use the image instead of installing it. The image entrypoint is `python /app/main.py`, so arguments append. Do not replace the entrypoint with bash.
+## How a scan runs
 
-```bash
-docker run --rm --env-file .env -v "$PWD":/app -e VULNMAPAI_HOST=0.0.0.0 -p 127.0.0.1:1337:1337 quantumcrack/vulnmapai-final:latest --scope <ip-or-cidr> --top_ports 500
-```
-
-The process stays up after a finished scan and serves http://localhost:1337/. It listens on 127.0.0.1 because it has no login; `VULNMAPAI_HOST` changes that, and a container needs `0.0.0.0` for its published port to work. Pass `--no-serve` to write the run and exit instead. Exit 0 means the scan finished. A non-zero exit means it failed.
-
-To reopen a saved run without scanning, pass `--serve`. `--serve` does not take `--scope` and does not start a scan. With no name it opens the latest run. `--serve <run-directory>` opens that run. The page lists earlier runs with start, targets, and status, and `/compare` compares two runs: ports that opened or closed, versions that changed, advisories that appeared or disappeared, and modules that became version-confirmed or stopped matching.
-
-```bash
-.venv/bin/python main.py --serve
-.venv/bin/python main.py --serve <run-directory>
-```
-
-Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`), plus `advisories`: every advisory retrieved in the run, once per host, with the ports that matched. It also records `coverage`, one row per host the scan checked, and `summary`, written from those rows and the stored advisories. A coverage row names the host, the ports requested, the ports that were open, and for each open service whether the advisory lookup ran, was skipped, or failed and why, and whether ranking used Baseten or the local heuristic. A host with no open ports still gets a row. The same directory holds the nmap XML from both passes, named `nmap-pass1-*.xml` and `nmap-pass2-*.xml`, and any allowlisted follow-up check as `nmap-check-*.xml`. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
-
-One JSON file is written per discovered service, named `<host>_<port>.json` for TCP and `<host>_<port>_udp.json` for UDP, and only after its payload is complete. A host outside `--scope` is not written.
-
-The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_discovery_result`. The `finding` is the record: an `identity` (host, port, protocol, product, version, script output, and the CPE nmap reported), `candidates` (`path`, `version_confirmed`, `relevance`, best first), `advisory_ids` naming records in `run.json`, `advisory_reason` when the lookup produced nothing, `advisory_match` when a version-less CPE match may be broader than the service, a `status` of `ranked`, `version-confirmed`, or `executed`, and `proof_of_concept`, which is null unless an authorized module returned a session. The ranked candidates are kept whether or not execution was authorized. A high rank does not authorize execution. With no CVE id, lookup uses the CPE first and falls back to a keyword search.
-
-## Interactive assessment
-```bash
-.venv/bin/python main.py --interactive --scope <cidr-or-ip>
-```
-
-`--scope` is required and is the only target list. It accepts IPs and CIDRs. Hostnames are rejected. `--udp` and `--ipv6` work here too, and an IPv6 scope needs `--ipv6`. A scan uses the same two passes as a batch scan. The session prompts `y/N` before each network action and treats anything other than `y` or `yes` as no. Do not pass `--auto-approve` unless the user asked to skip that prompt. This mode does not write a run directory and does not start the viewer.
+A scan is started from the workspace (**New scan**, or per-node discovery), goes through the one
+engine in `orchestration/scan_service.py` (built on `orchestration/pentest.py`), and writes a run
+directory under `report/` (`config.REPORT_DIR`, under `VULNMAPAI_DATA_DIR`). `run.json` records
+`targets`, `start`, `finish`, `status`, `advisories`, `coverage`, `summary` and token `usage`. One
+JSON file per service (`<host>_<port>.json`, `_udp` for UDP) carries the finding: identity, ranked
+`candidates`, `advisory_ids`, `status` and `proof_of_concept` (null unless an authorized module
+opened a session). The workspace imports a run through `engage/run_adapter.py`.
 
 ## Engage workspace
 
@@ -136,6 +117,9 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
 ## Safety
 
 - Scan only a target the user named in this conversation.
-- Omit `--authorize-module` and `--authorize-all-modules` unless the user asked to run Metasploit modules. Without either flag the run scans and ranks and launches nothing. `--authorize-all-modules` runs every ranked candidate that is version-confirmed or an auxiliary; it cannot be combined with `--authorize-module`.
-- Do not invent a shell command for VulnMapAI to run. In the interactive loop the tool's model must reply with one of `scan`, `suggest_exploits`, `run_exploit`, `summarize`, or `finish`.
-- Do not write API keys into the repo. `.env` is gitignored.
+- Scanning and ranking never launch a module. A module runs only when an operator names it and
+  confirms it in the UI, and the chat agent pauses for approval before any live action. There is no
+  flag or route that runs modules in bulk.
+- There is no shell or free-form command route, and none may be added. A request to run an arbitrary
+  command or scan an arbitrary target is a product decision to raise, not a route to bolt on.
+- Do not write API keys into the repo. `.env` and `report/settings.json` are gitignored.

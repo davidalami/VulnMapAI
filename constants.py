@@ -114,8 +114,8 @@ class AttackModeConstants:
 
     # Policy
     OUT_OF_SCOPE = "{host} is outside the authorized scope ({scope}); refusing."
-    NO_MODULES_AUTHORIZED = ("Active exploitation is not authorized. Re-run with --authorize-module "
-                            "<module/path> or --authorize-all-modules to permit execution.")
+    NO_MODULES_AUTHORIZED = ("Active exploitation is not authorized; reporting ranked candidates only. "
+                            "A module runs only when an operator names and confirms it.")
     MODULE_NOT_AUTHORIZED = ("Module '{module}' is not authorized. Only modules named with "
                             "--authorize-module may run.")
     AUTHORIZED_MODULES = "Authorized modules: {modules}"
@@ -318,10 +318,4 @@ class CompareConstants:
     """Copy and CLI errors for opening a saved run and comparing two runs."""
 
     SCAN_NOT_FOUND = "Scan {run!r} was not found."
-    SERVE_NO_SCOPE = "--serve opens saved runs and does not take --scope."
-    SERVE_NO_INTERACTIVE = "--serve cannot be combined with --interactive."
-    SERVE_NO_NO_SERVE = "--serve cannot be combined with --no-serve."
-    SERVE_NO_MODULES = "--serve does not run modules."
-    SERVE_NO_SCAN_FLAGS = "--serve does not scan."
-    AUTHORIZE_ALL_CONFLICTS = "Use --authorize-all-modules or --authorize-module, not both."
 

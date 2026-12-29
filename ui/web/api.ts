@@ -173,6 +173,18 @@ export interface ScanJob {
   stage: string; runId: string | null; importId: string | null; startedByName: string;
   error: { code: string; message: string } | null;
 }
+/** The diff between two finished runs, as orchestration/compare.py computes it. */
+export interface RunDiff {
+  earlier: { id: string; targets: string[]; start: string | null; status: string };
+  later: { id: string; targets: string[]; start: string | null; status: string };
+  ports_opened: Array<Record<string, unknown>>;
+  ports_closed: Array<Record<string, unknown>>;
+  versions_changed: Array<Record<string, unknown>>;
+  advisories_appeared: Array<Record<string, unknown>>;
+  advisories_disappeared: Array<Record<string, unknown>>;
+  modules_confirmed: Array<Record<string, unknown>>;
+  modules_unconfirmed: Array<Record<string, unknown>>;
+}
 /** One run directory written by the scanner. */
 export interface ScanRunInfo {
   id: string;
@@ -296,6 +308,8 @@ export const api = {
   createAndScan: (body: { name?: string; targetsText: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
     post<{ engagementId: string; engagement: Engagement; scan: ScanJob }>("/api/scans", body),
   scans: (id: string) => get<ScanJob[]>(`${e(id)}/scans`),
+  compareRuns: (left: string, right: string) =>
+    get<RunDiff>(`/api/scan-runs/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`),
   startScan: (id: string, body: { targetsText: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
     post<ScanJob>(`${e(id)}/scans`, body),
   cancelScan: (id: string, jobId: string) => post<ScanJob>(`${e(id)}/scans/${jobId}/cancel`),
