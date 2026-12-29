@@ -506,7 +506,7 @@ function JobChip({ status }: { status: DiscoveryJob["status"] }) {
   return <Chip tone={status === "complete" ? "resolved" : status === "running" ? "warn" : "danger"}>{titleCase(status)}</Chip>;
 }
 
-const retryable = (status: DiscoveryJob["status"]) => status === "failed" || status === "interrupted";
+const retryable = (status: DiscoveryJob["status"]) => status === "failed" || status === "interrupted" || status === "canceled";
 
 export function ActivityDialog() {
   const engagementId = useEngage((s) => s.engagementId)!;

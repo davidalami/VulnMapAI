@@ -6,6 +6,7 @@ fails or finds nothing leaves the engagement usable.
 
 import json
 import time
+import types
 
 import pytest
 
@@ -30,8 +31,12 @@ def _engagement(ctx, scope=('192.0.2.0/24',)):
 
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
-    """A store whose runs are written to a temporary report directory."""
+    """A store whose runs are written to a temporary report directory, with no network lookup."""
     monkeypatch.setattr('config.REPORT_DIR', tmp_path / 'report')
+    monkeypatch.setattr('orchestration.pentest.lookup_advisories',
+                        lambda *a, **k: types.SimpleNamespace(records=[{'id': 'CVE-2024-0001', 'source': 'nvd', 'url': 'https://x/'}], reason='', match=''))
+    for name in ('LLM_URL', 'LLM_KEY', 'BASETEN_API_KEY'):
+        monkeypatch.delenv(name, raising=False)
     return Context()
 
 
@@ -139,6 +144,7 @@ def test_a_scan_is_recorded_and_its_results_imported(store, monkeypatch):
 
         observed_hosts = ['192.0.2.10']
         open_ports = [{'host': '192.0.2.10', 'port': 22, 'protocol': 'tcp'}]
+        top_ports = 50
 
         def execute_scan(self):
             yield {'host': '192.0.2.10', 'port': 22, 'protocol': 'tcp', 'name': 'ssh',
@@ -169,6 +175,10 @@ def test_a_scan_is_recorded_and_its_results_imported(store, monkeypatch):
     report = json.loads((run / '192.0.2.10_22.json').read_text())
     assert report['title'] == 'OpenSSH 9.6p1'
     assert report['finding']['identity']['service'] == 'ssh'
+    # The workspace scan now ranks and looks advisories up, like a hand-started batch scan.
+    row = json.loads((run / 'run.json').read_text())['coverage'][0]['services'][0]
+    assert row['advisory_lookup'] == 'ran' and row['ranking'] in ('baseten', 'heuristic')
+    assert 'candidates' in report['finding']
 
 
 def test_a_failed_scan_leaves_the_engagement_usable(store):

@@ -736,9 +736,13 @@ function Discovery({ nodeId }: { nodeId: string }) {
   }
 
   const running = job?.status === "running";
+  const cancel = () => submit.run(async () => {
+    const next = await api.cancelDiscovery(engagementId, job!.id);
+    useEngage.getState().upsertDiscovery(next); setJob(next);
+  });
   return (
     <Dialog title="Start discovery" subtitle={`Target ${node.label} · ${operation.name}`} onClose={close} busy={submit.busy}
-      footer={job ? <><Button onClick={close}>Close</Button>{job.status === "failed" || job.status === "interrupted" ? <Button variant="primary" icon="refresh" busy={submit.busy} onClick={start}>Retry</Button> : null}</>
+      footer={job ? <><Button onClick={close}>Close</Button>{running ? <Button variant="danger" busy={submit.busy} onClick={cancel}>Cancel scan</Button> : null}{job.status === "failed" || job.status === "interrupted" || job.status === "canceled" ? <Button variant="primary" icon="refresh" busy={submit.busy} onClick={start}>Retry</Button> : null}</>
         : <><Button onClick={close} disabled={submit.busy}>Cancel</Button><Button variant="primary" icon="crosshair" busy={submit.busy} disabledReason={portError} onClick={start}>Start discovery</Button></>}>
       <div className="kit-stack">
         {submit.error ? <ErrorBanner error={submit.error} /> : null}
@@ -754,9 +758,9 @@ function Discovery({ nodeId }: { nodeId: string }) {
           </>
         ) : (
           <div className="kit-stack-sm" role="status" aria-live="polite">
-            <div className="kit-row"><span className="kit-grow">{job.stage}</span><Chip tone={job.status === "complete" ? "resolved" : job.status === "failed" || job.status === "interrupted" ? "danger" : "warn"}>{titleCase(job.status)}</Chip></div>
+            <div className="kit-row"><span className="kit-grow">{job.stage}</span><Chip tone={job.status === "complete" ? "resolved" : job.status === "failed" || job.status === "interrupted" || job.status === "canceled" ? "danger" : "warn"}>{titleCase(job.status)}</Chip></div>
             {running ? <p className="kit-small kit-muted">Scanning {job.identifier}. This can take a minute on a large port range.</p> : null}
-            {job.status === "failed" || job.status === "interrupted" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{job.error?.message ?? "The discovery run failed."}</span></div> : null}
+            {job.status === "failed" || job.status === "interrupted" || job.status === "canceled" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{job.error?.message ?? "The discovery run failed."}</span></div> : null}
             {job.status === "complete" ? <div className="kit-banner kit-banner--ok"><Icon name="check" /><span>Discovery finished and its results were imported into this engagement.</span></div> : null}
           </div>
         )}

@@ -486,6 +486,12 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
         return ok(discovery_service.read_discovery(state.ctx, _current_user(state), engagement_id,
                                                    job_id))
 
+    @blueprint.route('/api/engagements/<engagement_id>/discoveries/<job_id>/cancel', methods=['POST'])
+    @guard
+    def cancel_discovery(engagement_id, job_id):
+        return ok(discovery_service.cancel_discovery(state.ctx, _current_user(state), engagement_id,
+                                                     job_id))
+
     # ---------------------------------------------------------------- module runs
 
     @blueprint.route('/api/engagements/<engagement_id>/module-runs', methods=['GET'])

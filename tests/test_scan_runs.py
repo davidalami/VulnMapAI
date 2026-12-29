@@ -1,4 +1,5 @@
 import json
+import types
 from datetime import datetime, timezone
 
 import pytest
@@ -109,34 +110,33 @@ class RecordingExploitManager:
 
 
 class RecordingAdvisor:
-    """Returns a finished payload without calling an LLM or an advisory API."""
+    """Supplies prose without an LLM. Advisory records come from the mocked lookup_advisories.
+
+    `records` and `reason` are read by the patched lookup in the batch fixture, so these class
+    attributes stay the single place a test controls what advisories a scan sees.
+    """
 
     records = []
     reason = RetrievalConstants.REASON_NONE_FOUND
 
-    def __init__(self, discovery_result, title, finding=None):
+    def __init__(self, discovery_result, title, finding=None, **kwargs):
         self.discovery_result = discovery_result
         self.title = title
         self.finding = finding
-        self.advisories = HostAdvisories(getattr(finding, 'host', '') or '')
-        self.advisories.add(getattr(finding, 'port', 0), RecordingAdvisor.records)
+        self.configured = True
+        self.usage = {'prompt_tokens': 0, 'completion_tokens': 0}
 
-    def prepare_report(self):
-        self.finding.advisories = list(RecordingAdvisor.records)
-        self.finding.advisory_reason = '' if self.finding.advisories else RecordingAdvisor.reason
-        return {
-            'title': self.title,
-            'finding': self.finding.to_dict(),
-            'discoveries': 'summary',
-            'advise': 'advice',
-            'full_discovery_result': json.loads(self.discovery_result),
-        }
+    def summarize_discoveries(self, evidence_block):
+        return 'summary'
+
+    def advise_attack(self, evidence_block):
+        return 'advice'
 
 
 class BoomAdvisor(RecordingAdvisor):
     """Fails while the report is still in memory, before any service file should exist."""
 
-    def prepare_report(self):
+    def summarize_discoveries(self, evidence_block):
         raise RuntimeError('llm down')
 
 
@@ -154,6 +154,13 @@ def batch(monkeypatch, tmp_path):
     monkeypatch.setattr('orchestration.pentest.NetworkScanner', ScriptedScanner)
     monkeypatch.setattr('orchestration.pentest.ExploitManager', RecordingExploitManager)
     monkeypatch.setattr('orchestration.pentest.Advisor', RecordingAdvisor)
+    monkeypatch.setattr('orchestration.pentest.lookup_advisories',
+                        lambda *a, **k: types.SimpleNamespace(
+                            records=list(RecordingAdvisor.records), reason=RecordingAdvisor.reason,
+                            match=''))
+    # A configured endpoint, so prose runs and RecordingAdvisor is exercised. No request is made.
+    monkeypatch.setenv('LLM_URL', 'http://llm.invalid/v1/chat/completions')
+    monkeypatch.setenv('LLM_KEY', 'test-key')
     started = []
     monkeypatch.setattr(main.app, 'run', lambda **kwargs: started.append(kwargs))
     return {'root': tmp_path, 'started': started}
@@ -358,10 +365,10 @@ def _only_new_run(root):
 
 def test_a_later_failure_keeps_only_service_files_that_finished(batch, monkeypatch):
     class SecondBoomAdvisor(RecordingAdvisor):
-        def prepare_report(self):
+        def summarize_discoveries(self, evidence_block):
             if json.loads(self.discovery_result)['host'] == '10.0.0.6':
                 raise RuntimeError('llm down')
-            return super().prepare_report()
+            return super().summarize_discoveries(evidence_block)
 
     monkeypatch.setattr('orchestration.pentest.Advisor', SecondBoomAdvisor)
     ScriptedScanner.results = [IN_SCOPE, SECOND_SERVICE]
@@ -703,10 +710,10 @@ def test_failed_version_detection_keeps_the_pass_one_open_port(batch, monkeypatc
 
 def test_a_failed_scan_keeps_coverage_for_hosts_already_checked(batch, monkeypatch):
     class SecondBoomAdvisor(RecordingAdvisor):
-        def prepare_report(self):
+        def summarize_discoveries(self, evidence_block):
             if json.loads(self.discovery_result)['host'] == '10.0.0.6':
                 raise RuntimeError('llm down')
-            return super().prepare_report()
+            return super().summarize_discoveries(evidence_block)
 
     monkeypatch.setattr('orchestration.pentest.Advisor', SecondBoomAdvisor)
     ScriptedScanner.results = [IN_SCOPE, SECOND_SERVICE]

@@ -81,7 +81,10 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
   is laid out afresh once, so a spacing or geometry change is not silently overridden by stale
   positions.
 - Two workspace operations touch the network, and both are closed vocabularies rather than
- command runners: `engage/discovery.py` (an nmap discovery run) and `engage/execution.py`
+ command runners: `engage/discovery.py` (an nmap discovery run that now ranks Metasploit
+ candidates and looks up advisories through the same `orchestration/scan_service.py` engine the
+ batch scan uses, so a workspace scan and a hand-started one are enriched identically) and
+ `engage/execution.py`
  (one Metasploit module the operator names). Both refuse a hostname for discovery or module
  runs because a name could resolve somewhere unintended. A module run records evidence always,
  and records a finding only when a session actually opens.

@@ -160,7 +160,7 @@ class ScanRun:
         write_json_atomic(destination, payload)
         return destination
 
-    def finish(self, status, advisories=None, coverage=None, summary=None):
+    def finish(self, status, advisories=None, coverage=None, summary=None, usage=None):
         """
         Records a terminal status, the time the scan stopped, the advisories, and the coverage.
 
@@ -187,6 +187,8 @@ class ScanRun:
         payload['advisories'] = dict(advisories or {})
         payload['coverage'] = list(coverage or [])
         payload['summary'] = summary if isinstance(summary, str) else ''
+        if isinstance(usage, dict):
+            payload['usage'] = usage
         write_json_atomic(record_path, payload)
 
 
@@ -238,6 +240,7 @@ def create_scan_run(root, targets):
         'advisories': {},
         'coverage': [],
         'summary': '',
+        'usage': {},
     })
     return ScanRun(directory)
 

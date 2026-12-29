@@ -210,8 +210,10 @@ you can add or import other targets on the graph afterward.
   source observations, evidence and history for whatever you select.
 - **Record and review.** Advisories and Metasploit modules are recorded as *potential* findings.
   Confirming one needs supporting evidence or an explicit reviewer decision.
-- **Run approved discovery.** From a target's Actions tab, start a non-intrusive nmap run (open
-  ports, then versions). The result is imported through the normal pipeline.
+- **Run approved discovery.** From a target's Actions tab, start a non-intrusive nmap run: open
+  ports, then service versions, then Metasploit candidate ranking and an advisory lookup — the same
+  engine a batch scan uses. It exploits nothing, and a long scan can be canceled. The result is
+  imported through the normal pipeline.
 - **Run one Metasploit module.** From a technology's Actions tab, list the modules that mention it,
   then **Run this module** → **Authorize and run**. The evidence records the executed commands and
   Metasploit's own output; only a session that actually opens becomes a finding.

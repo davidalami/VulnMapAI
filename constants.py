@@ -304,6 +304,16 @@ class CoverageConstants:
     STORED_ADVISORIES = "Stored advisories:"
 
 
+class ScanServiceConstants:
+    """Copy for the scan engine the viewer and the workspace share."""
+
+    STAGE_SCANNING = "Scanning"
+    STAGE_ANALYZING = "Analyzing services"
+    STAGE_IMPORTING = "Importing results"
+    CANCELLED = "The scan was canceled."
+    SUMMARY_CANCELLED = "The scan was canceled before it finished."
+
+
 class CompareConstants:
     """Copy and CLI errors for opening a saved run and comparing two runs."""
 

@@ -133,7 +133,7 @@ export interface DiscoveryJob {
   operationId: string;
   settings: { topPorts: number; udp: boolean; ipv6: boolean };
   /** `interrupted`: the server stopped before the job finished. */
-  status: "running" | "complete" | "failed" | "interrupted";
+  status: "running" | "complete" | "failed" | "interrupted" | "canceled";
   stage: string;
   runId: string | null;
   importId: string | null;
@@ -255,6 +255,7 @@ export const api = {
   discovery: (id: string, jobId: string) => get<DiscoveryJob>(`${e(id)}/discoveries/${jobId}`),
   startDiscovery: (id: string, body: { operationId: string; nodeId: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
     post<DiscoveryJob>(`${e(id)}/discoveries`, body),
+  cancelDiscovery: (id: string, jobId: string) => post<DiscoveryJob>(`${e(id)}/discoveries/${jobId}/cancel`),
 
   moduleRuns: (id: string) => get<ModuleRunJob[]>(`${e(id)}/module-runs`),
   moduleRun: (id: string, jobId: string) => get<ModuleRunJob>(`${e(id)}/module-runs/${jobId}`),
