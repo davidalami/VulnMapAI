@@ -259,8 +259,9 @@ you can add or import other targets on the graph afterward.
   selected node using the configured `LLM_URL` model. The prompt is built on the server from the
   engagement's committed record: the node, what it links to, the evidence your role may read, its
   notes, recent activity and the engagement's findings. The reply is text, so the model cannot scan,
-  run a module or change anything. It is unavailable, with a stated reason, when `LLM_URL` or
-  `LLM_KEY` is unset.
+  propose a scan or a module run, but nothing touches a target until you approve it: the chat pauses
+  and shows an **Approve / Reject** card for each network action, one at a time. It is unavailable,
+  with a stated reason, when `LLM_URL` or `LLM_KEY` is unset.
 
 Roles are enforced by the server: an operator can record, run and draft; a reviewer can publish; a
 reader sees published reports only. Engagements live in `report/engage-db.json`, which is not

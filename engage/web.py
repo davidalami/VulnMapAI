@@ -604,6 +604,12 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
         return ok(chat_service.ask_about_node(state.ctx, _current_user(state), engagement_id,
                                               node_id, _json_body()))
 
+    @blueprint.route('/api/engagements/<engagement_id>/nodes/<node_id>/chat/resume', methods=['POST'])
+    @guard
+    def node_chat_resume(engagement_id, node_id):
+        return ok(chat_service.resume_chat(state.ctx, _current_user(state), engagement_id,
+                                           node_id, _json_body()))
+
     # ---------------------------------------------------------------- discovery
 
     @blueprint.route('/api/engagements/<engagement_id>/discoveries', methods=['GET'])

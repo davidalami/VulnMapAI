@@ -15,6 +15,7 @@ import {
 } from "../ui.tsx";
 import { actionsFor, contextFor, GROUP_ORDER } from "./action-registry.ts";
 import { chatKey, useChat, type ChatTurn } from "./chat-store.ts";
+import type { ChatPending } from "../api.ts";
 import { afterWrite, discoveryRunningFor, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
 import { KIND_LABEL, kindCounts, KIND_PLURAL, presentNode } from "./entity-presenters.ts";
 import { useGraphView } from "./graph-view-store.ts";
@@ -531,7 +532,7 @@ function ActionsTab({ node }: { node: GraphNode }) {
           </Section>
         );
       })}
-      <p className="kit-small kit-muted">These are reviewed, operator-initiated actions. Only two touch an asset: approved discovery and running a module you name — both re-check the target against this engagement&apos;s scope before they start.</p>
+      <p className="kit-small kit-muted">These are reviewed, operator-initiated actions. Only two touch an asset: approved discovery and running a module you name. Both confirm the target is a usable address (never a hostname) before they start; the authorization is your action.</p>
     </>
   );
 }
@@ -646,7 +647,9 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
   const unavailable = useApp((s) => s.capabilities?.chatUnavailableReason);
   const canRead = useApp((s) => s.permissions.includes("graph.read"));
   const [question, setQuestion] = useState("");
+  const [pending, setPending] = useState<{ sessionId: string; action: ChatPending; question: string } | null>(null);
   const submit = useSubmit();
+  const decide = useSubmit();
   const endRef = useRef<HTMLDivElement>(null);
   // A ref, not the `busy` state: two Enter presses in one frame both read the pre-render value.
   const inFlight = useRef(false);
@@ -663,16 +666,35 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
     submit.run(async () => {
       try {
         const reply = await api.chat(engagementId, nodeId, { question: text, turns: prior });
-        // The identity may have changed while the request was in flight; the answer belongs to
-        // whoever asked, and their thread is the one it goes into.
-        useChat.getState().append(askedFor, {
-          question: text, answer: reply.answer, context: reply.context ?? [],
-          model: reply.model, at: new Date().toISOString(),
-        });
+        if (reply.status === "pending" && reply.pending && reply.sessionId) {
+          setPending({ sessionId: reply.sessionId, action: reply.pending, question: text });
+        } else {
+          useChat.getState().append(askedFor, {
+            question: text, answer: reply.answer, context: reply.context ?? [],
+            model: reply.model, at: new Date().toISOString(),
+          });
+        }
         setQuestion("");
       } finally {
         inFlight.current = false;
       }
+    });
+  };
+  const resolvePending = (decision: "approve" | "reject") => {
+    const current = pending;
+    if (!current) return;
+    void decide.run(async () => {
+      const reply = await api.chatResume(engagementId, nodeId, { sessionId: current.sessionId, decision });
+      if (reply.status === "pending" && reply.pending && reply.sessionId) {
+        setPending({ sessionId: reply.sessionId, action: reply.pending, question: current.question });
+        return;
+      }
+      setPending(null);
+      useChat.getState().append(key, {
+        question: current.question, answer: reply.answer, context: reply.context ?? [],
+        model: reply.model, at: new Date().toISOString(),
+      });
+      if (decision === "approve") void afterWrite();
     });
   };
   const disabledReason = !canRead ? "Your role is not permitted to read this engagement."
@@ -683,7 +705,7 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
       <Section title="Discuss this finding" aside={turns.length ? <Button small onClick={() => useChat.getState().clear(key)}>Clear</Button> : null}>
         <p className="kit-small kit-secondary">
           Answers come from this engagement&apos;s committed record — the node, what it links to, the evidence
-          you may read, and what earlier steps found. The model cannot scan, run a module or change anything.
+          you may read, and what earlier steps found. The model can propose a scan or a module run, but nothing touches a target until you approve it.
         </p>
         <Rows rows={[
           ["Model", chat?.model ? mono(chat.model) : <span className="kit-muted">Not configured</span>],
@@ -708,6 +730,20 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
           ))}
         </ol>
       )}
+      {pending ? (
+        <div className="kit-banner kit-banner--warn eg-approve" role="alertdialog" aria-label="Approve action">
+          <Icon name="alert" />
+          <div className="kit-grow">
+            <strong>The assistant wants to run a live action.</strong>
+            <p className="kit-small kit-break" style={{ margin: "4px 0" }}>{pending.action.summary}</p>
+            <p className="kit-small kit-muted">It touches a real target. Approve only if you authorize it; rejecting lets the assistant continue without it.</p>
+            <div className="kit-row-wrap" style={{ marginTop: 6 }}>
+              <Button small variant="danger" busy={decide.busy} onClick={() => resolvePending("approve")}>Approve and run</Button>
+              <Button small busy={decide.busy} onClick={() => resolvePending("reject")}>Reject</Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <Section title="Ask a question">
         <textarea
           className="kit-textarea" aria-label="Question about this record" value={question}

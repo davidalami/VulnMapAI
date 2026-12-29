@@ -207,7 +207,13 @@ export interface ModuleResponse {
 export interface GraphViewInput { positions: Record<string, { x: number; y: number }>; visibleNodeIds: string[] }
 
 /** One answered question about the open node. */
+/** A network action the chat proposes, held until the operator approves or rejects it. */
+export interface ChatPending {
+  id: string; tool: string; arguments: Record<string, unknown>; summary: string;
+}
 export interface ChatReply {
+  /** `answer` when the model replied; `pending` when it is waiting on approval. */
+  status?: "answer" | "pending";
   answer: string;
   /** The model that answered. */
   model: string;
@@ -215,6 +221,9 @@ export interface ChatReply {
   context: string[];
   /** Closed-vocabulary tools the server ran for this answer, when any. */
   trace?: Array<{ tool: string; arguments: Record<string, unknown>; summary: string }>;
+  /** Present only when status is "pending": the action awaiting approval, and its session. */
+  pending?: ChatPending;
+  sessionId?: string;
 }
 
 export interface SettingsField {
@@ -257,6 +266,8 @@ export const api = {
   /** Ask the configured model about the open node, in the context of the prior turns. */
   chat: (id: string, nodeId: string, body: { question: string; turns: Array<{ question: string; answer: string }> }) =>
     post<ChatReply>(`${e(id)}/nodes/${nodeId}/chat`, body),
+  chatResume: (id: string, nodeId: string, body: { sessionId: string; decision: "approve" | "reject" }) =>
+    post<ChatReply>(`${e(id)}/nodes/${nodeId}/chat/resume`, body),
   addEdge: (id: string, body: { sourceNodeId: string; targetNodeId: string; relationship: string }) => post<{ edge: GraphEdge; created: boolean }>(`${e(id)}/edges`, body),
 
   recordFinding: (id: string, body: Record<string, unknown>) => post<{ finding: Finding; nodeId: string; created: boolean }>(`${e(id)}/findings`, body),

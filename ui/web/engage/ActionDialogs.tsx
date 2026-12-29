@@ -624,7 +624,7 @@ function Modules({ nodeId }: { nodeId: string }) {
                     {confirming?.path === c.path ? (
                       <div className="kit-banner kit-banner--warn">
                         <Icon name="alert" />
-                        <span className="kit-grow">Run <span className="kit-mono">{c.path}</span> against {node.label}? This launches Metasploit and may change the target. Authorization is yours, not the ranking&apos;s.</span>
+                        <span className="kit-grow">Run <span className="kit-mono">{c.path}</span> against {node.label}? This launches Metasploit against a real target and may change it. Authorization is yours, not the ranking&apos;s.</span>
                         <Button small variant="danger" busy={submit.busy} onClick={() => start(c)}>Authorize and run</Button>
                         <Button small onClick={() => setConfirming(null)} disabled={submit.busy}>Cancel</Button>
                       </div>
@@ -646,7 +646,7 @@ function Modules({ nodeId }: { nodeId: string }) {
                 ))}
               </ul>
             )}
-            <p className="kit-small kit-muted">“Version confirmed” means the discovered version text appears in the module. Recording one is a reference, not proof the target is exploitable. Running one is your authorization: the server re-checks the target against this engagement&apos;s scope before it launches, and only a session counts as proof.</p>
+            <p className="kit-small kit-muted">“Version confirmed” means the discovered version text appears in the module. Recording one is a reference, not proof the target is exploitable. Running one is your authorization: the server confirms the target is a usable address (never a hostname) before it launches, and only a session that opens counts as proof.</p>
           </>
         ) : null}
       </div>

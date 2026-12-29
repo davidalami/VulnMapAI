@@ -283,3 +283,4 @@
 .eg-chat__q svg { margin-top: 2px; flex: none; color: var(--kit-text-secondary); }
 .eg-chat__a { padding-left: 22px; font-size: var(--kit-text-md); }
 .eg-chat__meta { display: flex; flex-wrap: wrap; gap: var(--kit-space-3); padding-left: 22px; font-size: var(--kit-text-xs); color: var(--kit-text-muted); }
+.eg-approve { align-items: flex-start; }

@@ -98,6 +98,10 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
  (one Metasploit module the operator names). Both refuse a hostname for discovery or module
  runs because a name could resolve somewhere unintended. A module run records evidence always,
  and records a finding only when a session actually opens.
+- The chat agent pauses before every **network** tool (`http_request`, `nmap_script`,
+ `nmap_discover`, `msf_run_module`) and returns the proposed action for the operator to approve or
+ reject (`POST .../chat/resume` with `sessionId` and `decision`). The server resumes with exactly
+ that one action; an approval never carries to another call. Read tools still run freely.
 - The inspector's **Chat** tab (`engage/chat.py`, after **Notes**) answers questions about the
  selected node with the configured `LLM_URL` model, and can act through a closed tool catalog
  (`engage/agent_tools.py`, `engage/agent_loop.py`). The model is given **native OpenAI function
