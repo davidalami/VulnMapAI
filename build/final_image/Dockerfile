@@ -1,4 +1,16 @@
-# Use appropriate base image
+# ---------------------------------------------------------------------------
+# UI build stage: produce ui/dist so /engage is served styled, with no Node at runtime.
+# ---------------------------------------------------------------------------
+FROM node:20-bookworm-slim AS ui
+WORKDIR /ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY ui/ ./
+RUN npm run build
+
+# ---------------------------------------------------------------------------
+# Application image.
+# ---------------------------------------------------------------------------
 FROM quantumcrack/vulnmapai-base:0.1 as base
 
 # Copy scripts into the container
@@ -19,11 +31,15 @@ COPY main.py .
 COPY rebuild_msf_index.py .
 COPY requirements.txt .
 
-# Scan results are never copied from the build machine; mount a volume here to keep them.
-RUN mkdir -p report
+# The built client from the UI stage, so /engage loads without a Node runtime here.
+COPY --from=ui /ui/dist ./ui/dist
 
-# A published port cannot reach a loopback listener inside the container.
-ENV VULNMAPAI_HOST=0.0.0.0
+# All mutable state lives on one mounted volume, never baked into a layer.
+RUN mkdir -p /data/report
+ENV VULNMAPAI_DATA_DIR=/data \
+    VULNMAPAI_HOST=0.0.0.0 \
+    VULNMAPAI_SINGLE_USER=1 \
+    VULNMAPAI_AUTH=local
 
 # Install Python libraries
 RUN python -m pip install -r requirements.txt

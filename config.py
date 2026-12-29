@@ -15,7 +15,10 @@ MSF_INDEX_FILE = PROJECT_ROOT / 'resources' / 'msf_index.json'
 COMMON_PORTS = PROJECT_ROOT / 'resources' / 'ports.json'
 BRUTE_USERS_FILE = PROJECT_ROOT / 'resources' / 'wordlists' / 'unix_users.txt'
 BRUTE_PASSWORDS_FILE = PROJECT_ROOT / 'resources' / 'wordlists' / 'unix_passwords.txt'
-REPORT_DIR = PROJECT_ROOT / 'report'
+# All mutable state (scan runs, the workspace database, settings) lives under one directory, so a
+# container can mount a single volume. It defaults to the checkout, which keeps a dev run unchanged.
+DATA_DIR = Path(os.getenv('VULNMAPAI_DATA_DIR') or PROJECT_ROOT).resolve()
+REPORT_DIR = DATA_DIR / 'report'
 PROMPTS_FILE = PROJECT_ROOT / 'advising' / 'prompts.yaml'
 
 SERVER_PORT = 1337

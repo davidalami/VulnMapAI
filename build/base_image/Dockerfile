@@ -27,16 +27,16 @@ RUN apt update \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Download and Compile Python 3.8
+# Download and Compile Python 3.11 (3.8 is end-of-life)
 WORKDIR /tmp
-RUN wget https://www.python.org/ftp/python/3.8.12/Python-3.8.12.tgz \
-    && tar -xvf Python-3.8.12.tgz \
-    && cd Python-3.8.12 \
+RUN wget https://www.python.org/ftp/python/3.11.9/Python-3.11.9.tgz \
+    && tar -xvf Python-3.11.9.tgz \
+    && cd Python-3.11.9 \
     && ./configure --enable-optimizations \
     && make altinstall
 
-# Create a symbolic link for python3.8
-RUN ln -sf /usr/local/bin/python3.8 /usr/bin/python
+# Create a symbolic link for python3.11
+RUN ln -sf /usr/local/bin/python3.11 /usr/bin/python
 
 # Upgrade pip
 RUN python -m ensurepip --default-pip \

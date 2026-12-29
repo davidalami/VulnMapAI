@@ -232,7 +232,7 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
                                       'message': 'Cross-origin request refused.'}}), 403
         if state.auth.mode == 'off':
             return None
-        if request.path in ('/auth', '/api/login'):
+        if request.path in ('/auth', '/api/login', '/api/health'):
             return None
         if state.auth.verify(request.cookies.get(auth_module.SESSION_COOKIE)):
             return None

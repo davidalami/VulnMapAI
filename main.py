@@ -77,7 +77,7 @@ def run_batch(scope_entries, top_ports, authorized_modules, serve, authorize_all
 
     if serve:
         app.config['OPEN_RUN'] = None
-        app.run(debug=False, host=server_host(), port=SERVER_PORT)
+        app.run(debug=False, host=server_host(), port=SERVER_PORT, threaded=True)
     return 0
 
 
@@ -102,7 +102,7 @@ def run_serve(run_id=None):
         app.config['OPEN_RUN'] = None
 
     try:
-        app.run(debug=False, host=server_host(), port=SERVER_PORT)
+        app.run(debug=False, host=server_host(), port=SERVER_PORT, threaded=True)
     except KeyboardInterrupt:
         print('\nCancelled.')
         return 130

@@ -31,7 +31,7 @@ app.config['OPEN_RUN'] = None
 
 # The Engage workspace keeps its own database, separate from the scan runs it imports from.
 ENGAGE_UI_ROOT = PROJECT_ROOT / 'ui'
-ENGAGE_DATA_FILE = PROJECT_ROOT / 'report' / 'engage-db.json'
+ENGAGE_DATA_FILE = REPORT_DIR / 'engage-db.json'
 
 app.register_blueprint(create_engage_blueprint(
     ui_root=ENGAGE_UI_ROOT,

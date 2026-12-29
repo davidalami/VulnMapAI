@@ -8,7 +8,20 @@ VulnMapAI combines the power of nmap’s detailed network scanning with the natu
 - **Metasploit Integration:** Integrates with Metasploit for searching and verifying exploits.
 - **Multi-Process Scanning:** Leverages multi-process capabilities for efficient network scanning.
 
-## Getting Started
+## Quickstart (Docker)
+
+One command gets a browser-only scanner, with the UI built in and access protection on:
+
+```bash
+./launch.sh          # macOS/Linux — starts VulnMapAI and opens the browser at its access link
+```
+
+On Windows, run `launch.ps1` in PowerShell. Both start `docker compose`, wait for health, and open
+the one-time access link the server prints. State (scan runs, the workspace, settings) lives on the
+`vulnmapai-data` volume; the port is published on `127.0.0.1` only. To scan a practice target, start
+the optional demo with `docker compose --profile demo up -d` and scan its container address.
+
+## Getting Started (from source)
 
 ### Prerequisites
 - Python 3.x
@@ -281,10 +294,12 @@ action.
 
 ### Docker
 
-The image copies `ui/` but does not run a Node build, and `ui/dist/` is gitignored, so a container
-built from this Dockerfile serves `/engage` without its assets (a blank page). The scan viewer at
-`/` is unaffected. Until a build step is added to `build/final_image/Dockerfile`, use the local
-`.venv` flow above for the GUI, or mount a built `ui/dist/` into the container.
+`build/final_image/Dockerfile` is multi-stage: a Node stage runs `npm ci` and `npm run build`, and
+the application image copies the built `ui/dist` in, so a container serves `/engage` fully styled
+with no Node at runtime. The image sets `VULNMAPAI_DATA_DIR=/data` (mount a volume there),
+`VULNMAPAI_HOST=0.0.0.0` (so the published port is reachable) and `VULNMAPAI_AUTH=local`. Prefer the
+`compose.yml` and `launch.sh`/`launch.ps1` above; they wire the volume, the loopback port and the
+access link for you.
 
 ### Building and testing the client
 

@@ -39,6 +39,8 @@ def test_local_mode_needs_the_one_time_token(tmp_path, monkeypatch):
     application, auth = _app(tmp_path, monkeypatch, VULNMAPAI_AUTH='local')
     client = application.test_client()
     assert client.get('/api/session').status_code == 401
+    # The liveness probe stays open so a container health check works without a session.
+    assert client.get('/api/health').status_code == 200
     # The page is challenged too, without leaking workspace assets.
     assert client.get('/engage').status_code == 401
     # A wrong token does not authenticate.
