@@ -25,10 +25,11 @@ from engage import findings as findings_service
 from engage import graph as graph_service
 from engage import ingest as ingest_service
 from engage import jobs as jobs_service
+from engage import settings as settings_service
 from engage import modules as modules_service
 from engage import reports as reports_service
 from engage.core import (
-    ApiError, Context, get_user, invalid, not_found, now_iso, permissions_of,
+    ApiError, Context, can, forbidden, get_user, invalid, not_found, now_iso, permissions_of,
 )
 from engage.importers.builtin import IMPORTERS, importer_info
 from engage.run_adapter import fixture_document, records_for_run, run_summaries
@@ -53,6 +54,10 @@ class EngageState:
         # first save would overwrite every engagement already recorded.
         if not self.ctx.load() and data_file:
             print('[engage] starting with an empty workspace: no database at {}'.format(data_file))
+        # Settings live beside the workspace database. Load them before the first request so a key
+        # saved in the UI is visible to the scan engine, which reads the environment.
+        self.settings_file = (Path(data_file).parent / 'settings.json') if data_file else None
+        settings_service.load_settings(self.settings_file)
         self.theme_script_hash = self._theme_hash()
         self.csp = CSP_TEMPLATE.format(
             inline=" 'sha256-{}'".format(self.theme_script_hash) if self.theme_script_hash else '')
@@ -245,6 +250,38 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
         payload.update(execution_service.execution_capabilities())
         payload.update(chat_service.chat_capabilities())
         return ok(payload)
+
+    # ---------------------------------------------------------------- settings and health
+
+    def _require_admin(what):
+        user = _current_user(state)
+        if not can(user, 'engagement.create'):
+            raise forbidden('Your role is not permitted to {}.'.format(what),
+                            {'permission': 'engagement.create'})
+        return user
+
+    @blueprint.route('/api/health', methods=['GET'])
+    @guard
+    def health():
+        return ok(settings_service.health(state.report_root))
+
+    @blueprint.route('/api/settings', methods=['GET'])
+    @guard
+    def get_settings():
+        _require_admin('view settings')
+        return ok(settings_service.public_settings(state.settings_file))
+
+    @blueprint.route('/api/settings', methods=['PUT'])
+    @guard
+    def put_settings():
+        _require_admin('change settings')
+        return ok(settings_service.update_settings(state.settings_file, _json_body()))
+
+    @blueprint.route('/api/settings/test-llm', methods=['POST'])
+    @guard
+    def test_llm():
+        _require_admin('test the AI endpoint')
+        return ok(settings_service.test_llm())
 
     @blueprint.route('/api/importers', methods=['GET'])
     @guard

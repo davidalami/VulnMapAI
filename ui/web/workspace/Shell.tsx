@@ -10,6 +10,7 @@ import { Button, Chip, cx, ErrorBanner, IconButton, Loading, Popover, toast, Toa
 import { AdoptRunDialog, NewEngagementDialog } from "../engage/Dialogs.tsx";
 import { EngageWorkspace, NoEngagement } from "../engage/EngageWorkspace.tsx";
 import { ReportPage } from "../report/findings-report-page.tsx";
+import { HealthPill, SettingsDialog } from "./SettingsDialog.tsx";
 
 function useRoute(): Route {
   const [route, setRoute] = useState(() => parseRoute(location));
@@ -29,6 +30,7 @@ export function Shell() {
   const runs = useApp((s) => s.scanRuns);
   const [creating, setCreating] = useState(false);
   const [adopting, setAdopting] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [noticeHidden, setNoticeHidden] = useState(false);
 
   useEffect(() => { void useApp.getState().boot(); }, []);
@@ -93,6 +95,8 @@ export function Shell() {
         </Popover>
         {current?.synthetic ? <Chip icon="info" title="This engagement contains synthetic demonstration data for reserved documentation addresses">Synthetic data</Chip> : null}
         <span className="kit-grow" />
+        <HealthPill onOpen={() => setSettingsOpen(true)} />
+        <IconButton icon="wrench" label="Settings and health" onClick={() => setSettingsOpen(true)} />
         <Popover label="Acting as" align="end" trigger={(p) => (
           <button type="button" className="ws-user" {...p} title="Switch role">
             <Icon name="user" size={15} /><span className="ws-user__name">{app.user!.name}</span><span className="ws-user__role">{titleCase(app.user!.role)}</span><Icon name="chevron-down" size={14} />
@@ -132,6 +136,7 @@ export function Shell() {
       </div>
       {creating ? <NewEngagementDialog onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); location.hash = `#/engage/${id}`; }} /> : null}
       {adopting ? <AdoptRunDialog onClose={() => setAdopting(false)} onCreated={(id) => { setAdopting(false); location.hash = `#/engage/${id}`; }} /> : null}
+      {settingsOpen ? <SettingsDialog onClose={() => setSettingsOpen(false)} /> : null}
       <Toasts />
     </div>
   );

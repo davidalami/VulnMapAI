@@ -207,8 +207,23 @@ export interface ChatReply {
   trace?: Array<{ tool: string; arguments: Record<string, unknown>; summary: string }>;
 }
 
+export interface SettingsField {
+  key: string; label: string; secret: boolean; feature: string; placeholder: string;
+  source: "environment" | "saved" | "unset"; configured: boolean; editable: boolean; value?: string;
+}
+export interface SettingsDoc { fields: SettingsField[] }
+export interface HealthCheck {
+  id: string; label: string; status: "ok" | "warn" | "error"; detail: string;
+  required: boolean; feature: string;
+}
+export interface HealthReport { checks: HealthCheck[]; ok: boolean; blocking: string[] }
+
 export const api = {
   session: () => get<Session>("/api/session"),
+  health: () => get<HealthReport>("/api/health"),
+  settings: () => get<SettingsDoc>("/api/settings"),
+  saveSettings: (patch: Record<string, string>) => request<SettingsDoc>("PUT", "/api/settings", patch),
+  testLlm: () => post<{ ok: boolean; detail: string }>("/api/settings/test-llm", {}),
   switchUser: (userId: string) => post<Session>("/api/session", { userId }),
   capabilities: () => get<Capabilities>("/api/capabilities"),
   importers: () => get<ImporterInfo[]>("/api/importers"),

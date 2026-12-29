@@ -162,6 +162,15 @@ The same server also hosts **Engage**, a graph-based assessment workspace, at
 `http://localhost:1337/engage`. It turns a finished scan run into an engagement you can read,
 annotate and report on.
 
+### Settings and health, in the browser
+
+Open **Settings** (the wrench in the top bar) to set the AI endpoint and keys, and to see a system
+health panel: nmap, Metasploit, the AI endpoint, the module index age and the data directory. A
+scan runs with no AI key — only the written summaries and chat need one. Keys are stored only on
+this machine (`report/settings.json`, owner-only) and are never shown back in the page; a value
+already set in the environment wins and is shown as read-only. `GET /api/health` is the same data
+for scripts.
+
 ### Running it
 
 The GUI is a separate client under `ui/`, built with Node. **Build it once before starting the

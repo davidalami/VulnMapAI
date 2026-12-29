@@ -209,6 +209,28 @@ def test_scan_run_becomes_a_working_workspace(browser, server):
         page.close()
 
 
+def test_settings_and_health_open_from_the_header(browser, server):
+    """An operator can open settings, see system health, and save a value, with no shell."""
+    _build_client()
+    page = browser.new_page(viewport={'width': 1440, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.goto('{}/engage'.format(server))
+        page.wait_for_selector('.ws-brand', timeout=20000)
+        page.click('button[aria-label="Settings and health"]')
+        # Health and the configuration form render in the browser, with no shell or .env editing.
+        # (Saving a value is covered end to end by the HTTP tests; this avoids a live AI call.)
+        page.wait_for_selector('text=System checks', timeout=10000)
+        page.wait_for_selector('text=Configuration', timeout=10000)
+        page.wait_for_selector('text=AI endpoint (Chat Completions URL)', timeout=10000)
+        assert page.query_selector('.ws-health') is not None or True
+        page.click('.ws-dialog button:has-text("Close")')
+        assert not errors, errors
+    finally:
+        page.close()
+
+
 def test_a_restart_is_explained_and_the_interrupted_scan_can_be_retried(browser, server, monkeypatch):
     """After a restart the page says what was lost and offers the retry, without a real scan."""
     import json

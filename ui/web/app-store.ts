@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import type { Engagement, FixtureInfo, ImporterInfo, Permission, ReportTemplate, Session, User } from "../shared/contracts.ts";
-import { api, type Capabilities, type ScanRunInfo } from "./api.ts";
+import { api, type Capabilities, type HealthReport, type ScanRunInfo } from "./api.ts";
 
 // ---------------------------------------------------------------- theme
 
@@ -72,6 +72,7 @@ interface AppStore {
   users: User[];
   permissions: Permission[];
   capabilities: Capabilities | null;
+  health: HealthReport | null;
   importers: ImporterInfo[];
   fixtures: FixtureInfo[];
   templates: ReportTemplate[];
@@ -81,6 +82,7 @@ interface AppStore {
   themePreference: ThemePreference;
   theme: "light" | "dark";
   boot: () => Promise<void>;
+  refreshHealth: () => Promise<void>;
   refreshEngagements: () => Promise<Engagement[]>;
   switchUser: (userId: string) => Promise<void>;
   setTheme: (pref: ThemePreference) => void;
@@ -92,20 +94,24 @@ function applySession(session: Session) {
 }
 
 export const useApp = create<AppStore>((set, get) => ({
-  ready: false, bootError: null, user: null, users: [], permissions: [], capabilities: null,
+  ready: false, bootError: null, user: null, users: [], permissions: [], capabilities: null, health: null,
   importers: [], fixtures: [], templates: [], scanRuns: [], engagements: [],
   themePreference: readThemePreference(), theme: resolveTheme(readThemePreference()),
 
   boot: async () => {
     set({ bootError: null });
     try {
-      const [session, capabilities, importers, fixtures, templates, scanRuns, engagements] = await Promise.all([
-        api.session(), api.capabilities(), api.importers(), api.fixtures(), api.templates(), api.scanRuns(), api.engagements(),
+      const [session, capabilities, health, importers, fixtures, templates, scanRuns, engagements] = await Promise.all([
+        api.session(), api.capabilities(), api.health().catch(() => null), api.importers(), api.fixtures(), api.templates(), api.scanRuns(), api.engagements(),
       ]);
-      set({ ...applySession(session), capabilities, importers, fixtures, templates, scanRuns, engagements, ready: true });
+      set({ ...applySession(session), capabilities, health, importers, fixtures, templates, scanRuns, engagements, ready: true });
     } catch (err) {
       set({ bootError: err });
     }
+  },
+
+  refreshHealth: async () => {
+    try { set({ health: await api.health() }); } catch { /* health is advisory; ignore */ }
   },
 
   refreshEngagements: async () => {

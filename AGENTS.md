@@ -104,6 +104,10 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
 - The client source is `ui/`. Rebuild it with `cd ui && npm run build` after any change there.
   `ui/dist/` is gitignored, so a fresh checkout needs that build before `/engage` will load.
 - `report/engage-db.json` is the workspace database and is not tracked.
+- `report/settings.json` holds endpoints and keys set from the UI (`engage/settings.py`), written
+  owner-only and not tracked. A value already in the real environment wins and is read-only in the
+  UI; a saved secret is never returned by the API. `GET /api/health` reports what works and what a
+  missing dependency disables; required checks (nmap, a writable data directory) gate scanning.
   A database that cannot be read is renamed to `engage-db.json.corrupt-<time>` and reported in the
   UI (`storageNotice`), never overwritten.
 - `engage/jobs.py` marks discovery and module jobs left `running` by an earlier process as
