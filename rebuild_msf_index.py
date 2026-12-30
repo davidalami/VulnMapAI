@@ -81,6 +81,12 @@ def build_index(modules_dir=None, output_path=MSF_INDEX_FILE) -> None:
     with open(output_path, 'w') as f:
         json.dump(index, f)
 
+    # Record when the index was built, so the health check can flag a stale one.
+    from datetime import datetime, timezone
+    meta_path = Path(output_path).parent / 'msf_index_meta.json'
+    with open(meta_path, 'w') as handle:
+        json.dump({'builtAt': datetime.now(timezone.utc).isoformat(), 'modules': len(index)}, handle)
+
 
 if __name__ == '__main__':
     build_index()

@@ -789,7 +789,12 @@ class NetworkScanner:
 
         service_name = service or ''
         tls_port_ok = check == 'ssl-cert' and port_number in ScannerConstants.TLS_PORTS
-        if service_name not in allowed_services and not tls_port_ok:
+        # An HTTP probe may run against a service nmap did not identify (a web app on a nonstandard
+        # port is often mislabeled). It is refused for a service nmap did name specifically, so it
+        # never, say, runs an HTTP check on SSH.
+        http_probe_ok = (check in ScannerConstants.HTTP_PROBE_CHECKS
+                         and service_name not in ScannerConstants.SERVICE_CHECKS)
+        if service_name not in allowed_services and not tls_port_ok and not http_probe_ok:
             raise FollowupRefused(ScannerConstants.CHECK_SERVICE_MISMATCH.format(
                 check=check, service=service_name, port=port_number))
 
@@ -878,7 +883,13 @@ class NetworkScanner:
 
         script = result.get('script')
         merged = dict(script) if isinstance(script, dict) else {}
-        for check in self.checks_for_service(service, int(port)):
+        checks = self.checks_for_service(service, int(port))
+        if not checks and protocol == 'tcp' and not result.get('product'):
+            # Nmap found this port open but could not identify it (no product, a default or generic
+            # name). Many web apps on nonstandard ports land here, so probe for HTTP directly: it
+            # recovers a title and headers the fingerprint can read, and returns nothing otherwise.
+            checks = list(ScannerConstants.HTTP_PROBE_CHECKS)
+        for check in checks:
             try:
                 merged.update(self.run_followup(check, host, port, service, protocol))
             except (FollowupRefused, ScanFailed, OSError, nmap.PortScannerError) as error:

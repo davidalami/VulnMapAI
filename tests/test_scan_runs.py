@@ -1,12 +1,11 @@
 import json
+import types
 from datetime import datetime, timezone
 
 import pytest
 
 import main
-import webapp.app as webapp
-from advising.finding import HostAdvisories
-from attack.scope import ScopeError, TargetScope
+from recon.scope import ScopeError, TargetScope
 from constants import PenetrationTesterConstants, RetrievalConstants
 from exploit.metasploit import ExploitCandidate, ExploitOutcome, ExploitRun
 from orchestration.pentest import PenetrationTester
@@ -109,34 +108,33 @@ class RecordingExploitManager:
 
 
 class RecordingAdvisor:
-    """Returns a finished payload without calling an LLM or an advisory API."""
+    """Supplies prose without an LLM. Advisory records come from the mocked lookup_advisories.
+
+    `records` and `reason` are read by the patched lookup in the batch fixture, so these class
+    attributes stay the single place a test controls what advisories a scan sees.
+    """
 
     records = []
     reason = RetrievalConstants.REASON_NONE_FOUND
 
-    def __init__(self, discovery_result, title, finding=None):
+    def __init__(self, discovery_result, title, finding=None, **kwargs):
         self.discovery_result = discovery_result
         self.title = title
         self.finding = finding
-        self.advisories = HostAdvisories(getattr(finding, 'host', '') or '')
-        self.advisories.add(getattr(finding, 'port', 0), RecordingAdvisor.records)
+        self.configured = True
+        self.usage = {'prompt_tokens': 0, 'completion_tokens': 0}
 
-    def prepare_report(self):
-        self.finding.advisories = list(RecordingAdvisor.records)
-        self.finding.advisory_reason = '' if self.finding.advisories else RecordingAdvisor.reason
-        return {
-            'title': self.title,
-            'finding': self.finding.to_dict(),
-            'discoveries': 'summary',
-            'advise': 'advice',
-            'full_discovery_result': json.loads(self.discovery_result),
-        }
+    def summarize_discoveries(self, evidence_block):
+        return 'summary'
+
+    def advise_attack(self, evidence_block):
+        return 'advice'
 
 
 class BoomAdvisor(RecordingAdvisor):
     """Fails while the report is still in memory, before any service file should exist."""
 
-    def prepare_report(self):
+    def summarize_discoveries(self, evidence_block):
         raise RuntimeError('llm down')
 
 
@@ -154,6 +152,13 @@ def batch(monkeypatch, tmp_path):
     monkeypatch.setattr('orchestration.pentest.NetworkScanner', ScriptedScanner)
     monkeypatch.setattr('orchestration.pentest.ExploitManager', RecordingExploitManager)
     monkeypatch.setattr('orchestration.pentest.Advisor', RecordingAdvisor)
+    monkeypatch.setattr('orchestration.pentest.lookup_advisories',
+                        lambda *a, **k: types.SimpleNamespace(
+                            records=list(RecordingAdvisor.records), reason=RecordingAdvisor.reason,
+                            match=''))
+    # A configured endpoint, so prose runs and RecordingAdvisor is exercised. No request is made.
+    monkeypatch.setenv('LLM_URL', 'http://llm.invalid/v1/chat/completions')
+    monkeypatch.setenv('LLM_KEY', 'test-key')
     started = []
     monkeypatch.setattr(main.app, 'run', lambda **kwargs: started.append(kwargs))
     return {'root': tmp_path, 'started': started}
@@ -324,12 +329,10 @@ def test_advisories_are_stored_once_per_host_and_reachable_from_each_service(bat
         saved = json.loads((directory / name).read_text())
         assert 'evidence' not in saved
         assert saved['finding']['advisory_ids'] == ['CVE-2021-41773']
-
-    # The viewer puts the records back for the service that cites them.
-    webapp.app.config['REPORT_FOLDER'] = str(batch['root'])
-    body = webapp.app.test_client().get(f"/run/{summary['id']}/10.0.0.5_443.json").get_data(as_text=True)
-    assert 'CVE-2021-41773' in body
-    assert 'CVSS 7.5' in body
+    # The workspace reads these records back per service through advisories_for().
+    from orchestration.run_store import advisories_for
+    reattached = advisories_for(batch['root'], summary['id'], '10.0.0.5', 443)
+    assert [item['id'] for item in reattached] == ['CVE-2021-41773']
 
 
 def test_an_advisory_is_not_attached_to_a_port_it_did_not_match(batch):
@@ -358,10 +361,10 @@ def _only_new_run(root):
 
 def test_a_later_failure_keeps_only_service_files_that_finished(batch, monkeypatch):
     class SecondBoomAdvisor(RecordingAdvisor):
-        def prepare_report(self):
+        def summarize_discoveries(self, evidence_block):
             if json.loads(self.discovery_result)['host'] == '10.0.0.6':
                 raise RuntimeError('llm down')
-            return super().prepare_report()
+            return super().summarize_discoveries(evidence_block)
 
     monkeypatch.setattr('orchestration.pentest.Advisor', SecondBoomAdvisor)
     ScriptedScanner.results = [IN_SCOPE, SECOND_SERVICE]
@@ -385,213 +388,6 @@ def test_failed_report_writes_no_service_file(batch, monkeypatch):
     assert summary['status'] == 'failed'
     assert summary['finish']
     assert [path.name for path in directory.iterdir()] == ['run.json']
-
-
-def test_failed_scan_exits_nonzero_and_does_not_serve(batch, monkeypatch, capsys):
-    monkeypatch.setattr('orchestration.pentest.NetworkScanner', FailingScanner)
-
-    code = main.run(['--scope', '10.0.0.0/24', '--top_ports', '1'])
-
-    assert code == 1
-    assert 'nmap failed' in capsys.readouterr().out
-    assert batch['started'] == []
-    summary, directory = _only_run(batch['root'])
-    assert summary['status'] == 'failed'
-    assert [path.name for path in directory.iterdir()] == ['run.json']
-
-
-def test_cancelled_scan_is_recorded_as_failed(batch, monkeypatch):
-    monkeypatch.setattr('orchestration.pentest.NetworkScanner', InterruptScanner)
-
-    code = main.run(['--scope', '10.0.0.0/24', '--top_ports', '1', '--no-serve'])
-
-    assert code == 130
-    assert list_runs(batch['root'])[0]['status'] == 'failed'
-
-
-def test_no_serve_exits_zero_without_starting_the_viewer(batch):
-    code = main.run(['--scope', '10.0.0.0/24', '--top_ports', '17', '--no-serve'])
-
-    assert code == 0
-    assert batch['started'] == []
-    summary, directory = _only_run(batch['root'])
-    assert summary['status'] == 'completed'
-    assert summary['targets'] == ['10.0.0.0/24']
-    assert (directory / '10.0.0.5_80.json').is_file()
-    assert ScriptedScanner.created[-1].top_ports == 17
-
-
-def test_completed_scan_starts_the_viewer(batch):
-    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1'])
-
-    assert code == 0
-    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
-    assert list_runs(batch['root'])[0]['targets'] == ['10.0.0.5/32']
-
-
-def test_unbounded_scope_warns_and_still_scans(batch, capsys):
-    code = main.run(['--scope', '0.0.0.0/0', '--top_ports', '1', '--no-serve'])
-
-    assert code == 0
-    assert 'every address' in capsys.readouterr().out
-    assert list_runs(batch['root'])[0]['status'] == 'completed'
-
-
-def test_hostname_scope_is_rejected_before_a_run_is_written(batch, capsys):
-    code = main.run(['--scope', 'localhost', '--top_ports', '1', '--no-serve'])
-
-    assert code == 2
-    assert 'not a valid CIDR' in capsys.readouterr().out
-    assert list(batch['root'].iterdir()) == []
-
-
-def test_invalid_scope_is_rejected_before_a_run_is_written(batch):
-    code = main.run(['--scope', '10.0.0.0/99', '--no-serve'])
-
-    assert code == 2
-    assert list(batch['root'].iterdir()) == []
-
-
-def test_positional_targets_are_rejected(capsys):
-    with pytest.raises(SystemExit) as caught:
-        main.run(['10.0.0.1', '--scope', '10.0.0.0/24'])
-
-    assert caught.value.code == 2
-    assert '--scope' in capsys.readouterr().err
-
-
-def test_batch_requires_scope(capsys):
-    with pytest.raises(SystemExit) as caught:
-        main.run(['--top_ports', '1'])
-
-    assert caught.value.code == 2
-    assert '--scope' in capsys.readouterr().err
-
-
-def test_serve_starts_the_viewer_without_scanning(batch):
-    webapp.app.config['REPORT_FOLDER'] = str(batch['root'])
-    webapp.app.config['OPEN_RUN'] = 'stale'
-    before = sorted(path.name for path in batch['root'].iterdir())
-
-    code = main.run(['--serve'])
-
-    assert code == 0
-    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
-    assert sorted(path.name for path in batch['root'].iterdir()) == before
-    assert ScriptedScanner.created == []
-    assert webapp.app.config['OPEN_RUN'] is None
-
-
-def test_serve_opens_the_named_run(batch):
-    _write_run(batch['root'], 'older', '2026-01-01T00:00:00+00:00', {
-        '10.0.0.1_80.json': {
-            'title': 'older service', 'exploits': [], 'discoveries': '', 'advise': '',
-            'full_discovery_result': {'host': '10.0.0.1', 'port': 80},
-        },
-    })
-    _write_run(batch['root'], 'newer', '2026-06-01T00:00:00+00:00', {
-        '10.0.0.8_22.json': {
-            'title': 'newer service', 'exploits': [], 'discoveries': '', 'advise': '',
-            'full_discovery_result': {'host': '10.0.0.8', 'port': 22},
-        },
-    })
-    webapp.app.config['REPORT_FOLDER'] = str(batch['root'])
-
-    code = main.run(['--serve', 'older'])
-
-    assert code == 0
-    assert batch['started'] == [{'debug': False, 'host': '0.0.0.0', 'port': 1337}]
-    assert ScriptedScanner.created == []
-    body = webapp.app.test_client().get('/').get_data(as_text=True)
-    assert '/run/older/10.0.0.1_80.json' in body
-    assert '10.0.0.8_22.json' not in body
-    webapp.app.config['OPEN_RUN'] = None
-
-
-def test_serve_unknown_run_exits_without_starting_the_viewer(batch, capsys):
-    webapp.app.config['REPORT_FOLDER'] = str(batch['root'])
-
-    code = main.run(['--serve', 'missing'])
-
-    assert code == 2
-    assert "Scan 'missing' was not found." in capsys.readouterr().out
-    assert batch['started'] == []
-    assert ScriptedScanner.created == []
-
-
-def test_serve_rejects_scan_flags(batch, capsys):
-    with pytest.raises(SystemExit) as caught:
-        main.run(['--serve', '--scope', '10.0.0.0/24'])
-
-    assert caught.value.code == 2
-    assert '--scope' in capsys.readouterr().err
-    assert ScriptedScanner.created == []
-    assert list(batch['root'].iterdir()) == []
-
-
-def test_no_serve_is_rejected_for_interactive_mode(capsys):
-    with pytest.raises(SystemExit) as caught:
-        main.run(['--interactive', '--scope', '10.0.0.0/24', '--no-serve'])
-
-    assert caught.value.code == 2
-    assert '--no-serve' in capsys.readouterr().err
-
-
-def test_ipv6_discovery_is_named_by_host_and_port(batch):
-    ScriptedScanner.results = [{
-        'host': 'fd00::1',
-        'port': 443,
-        'name': 'https',
-        'product': 'nginx',
-        'version': '1.18',
-    }]
-
-    code = main.run(['--scope', 'fd00::/64', '--top_ports', '1', '--no-serve', '--ipv6'])
-
-    assert code == 0
-    _, directory = _only_run(batch['root'])
-    assert (directory / 'fd00__1_443.json').is_file()
-    assert ScriptedScanner.created[-1].targets == ['fd00::/64']
-    assert ScriptedScanner.created[-1].ipv6 is True
-
-
-def test_ipv6_scope_is_refused_without_the_flag(batch, capsys):
-    code = main.run(['--scope', 'fd00::/64', '--top_ports', '1', '--no-serve'])
-
-    assert code == 2
-    assert '--ipv6' in capsys.readouterr().out
-    assert list_runs(batch['root']) == []
-
-
-def test_batch_scan_saves_nmap_output_in_the_run_directory(batch):
-    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve'])
-
-    assert code == 0
-    _, directory = _only_run(batch['root'])
-    scanner = ScriptedScanner.created[-1]
-    assert scanner.output_dir == directory
-    assert scanner.udp is False
-    assert scanner.ipv6 is False
-
-
-def test_tcp_and_udp_on_the_same_port_keep_separate_reports(batch):
-    ScriptedScanner.results = [
-        {'host': '10.0.0.5', 'port': 53, 'protocol': 'tcp', 'name': 'domain',
-         'product': 'dnsmasq', 'version': '2.80'},
-        {'host': '10.0.0.5', 'port': 53, 'protocol': 'udp', 'name': 'domain',
-         'product': 'dnsmasq', 'version': '2.80'},
-    ]
-
-    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve', '--udp'])
-
-    assert code == 0
-    _, directory = _only_run(batch['root'])
-    assert (directory / '10.0.0.5_53.json').is_file()
-    assert (directory / '10.0.0.5_53_udp.json').is_file()
-    tcp = json.loads((directory / '10.0.0.5_53.json').read_text())
-    udp = json.loads((directory / '10.0.0.5_53_udp.json').read_text())
-    assert tcp['finding']['identity']['protocol'] == 'tcp'
-    assert udp['finding']['identity']['protocol'] == 'udp'
 
 
 def test_coverage_records_lookup_ranking_and_a_host_with_no_open_ports(batch):
@@ -696,10 +492,10 @@ def test_failed_version_detection_keeps_the_pass_one_open_port(batch, monkeypatc
 
 def test_a_failed_scan_keeps_coverage_for_hosts_already_checked(batch, monkeypatch):
     class SecondBoomAdvisor(RecordingAdvisor):
-        def prepare_report(self):
+        def summarize_discoveries(self, evidence_block):
             if json.loads(self.discovery_result)['host'] == '10.0.0.6':
                 raise RuntimeError('llm down')
-            return super().prepare_report()
+            return super().summarize_discoveries(evidence_block)
 
     monkeypatch.setattr('orchestration.pentest.Advisor', SecondBoomAdvisor)
     ScriptedScanner.results = [IN_SCOPE, SECOND_SERVICE]
@@ -719,193 +515,81 @@ def test_a_failed_scan_keeps_coverage_for_hosts_already_checked(batch, monkeypat
     assert '10.0.0.8' not in rows
 
 
-def test_udp_flag_is_passed_to_the_scanner(batch):
-    code = main.run(['--scope', '10.0.0.5', '--top_ports', '1', '--no-serve', '--udp'])
+# --- LLM-assisted fingerprinting ---
 
-    assert code == 0
-    assert ScriptedScanner.created[-1].udp is True
-
-
-# --- viewer ---
-
-def _write_run(root, run_id, start, services, status='completed', finish='__default__'):
-    directory = root / run_id
-    directory.mkdir()
-    (directory / 'run.json').write_text(json.dumps({
-        'targets': ['10.0.0.0/24'],
-        'start': start,
-        'finish': start if finish == '__default__' else finish,
-        'status': status,
-    }))
-    for name, payload in services.items():
-        (directory / name).write_text(json.dumps(payload))
-    return directory
+_GITEA = {
+    'host': '10.0.0.5', 'port': 3000, 'name': 'http',
+    'product': 'Golang net/http server', 'version': '',
+    'script': {'http-title': 'Gitea: Git with a cup of tea',
+               'http-set-cookie': 'i_like_gitea=abc; Path=/'},
+}
 
 
-@pytest.fixture
-def viewer(tmp_path):
-    """A Flask client whose report folder holds two runs and one stray file."""
-    _write_run(tmp_path, 'older', '2026-01-01T00:00:00+00:00', {
-        '10.0.0.1_80.json': {
-            'title': 'older service', 'exploits': [], 'discoveries': '', 'advise': '',
-            'full_discovery_result': {'host': '10.0.0.1', 'port': 80},
-        },
-    })
-    _write_run(tmp_path, 'newer', '2026-06-01T00:00:00+00:00', {
-        '10.0.0.8_22.json': {
-            'title': 'newer service', 'exploits': [], 'discoveries': '', 'advise': '',
-            'full_discovery_result': {'host': '10.0.0.8', 'port': 22},
-        },
-    })
-    (tmp_path / 'Apache.json').write_text(json.dumps({'title': 'stray'}))
-    (tmp_path / 'broken').mkdir()
-    (tmp_path / 'broken' / 'run.json').write_text('{')
-    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
-    webapp.app.config['OPEN_RUN'] = None
-    return webapp.app.test_client()
+def test_the_model_refines_a_generic_service_fingerprint(batch):
+    ScriptedScanner.results = [dict(_GITEA)]
+    seen = {}
+
+    def fake_fingerprint(identity, evidence):
+        seen['identity'] = identity
+        seen['evidence'] = evidence
+        return {'service': 'http', 'product': 'Gitea', 'version': '1.21.3', 'cpe': '',
+                'confidence': 'high', 'reason': 'The http-title and i_like_gitea cookie identify Gitea.'}
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root'],
+                      fingerprint=fake_fingerprint, enable_fingerprint=True).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    saved = json.loads((directory / '10.0.0.5_3000.json').read_text())
+    identity = saved['finding']['identity']
+    assert identity['product'] == 'Gitea' and identity['version'] == '1.21.3'
+    assert saved['title'] == 'Gitea 1.21.3'
+    # The reasoning is recorded as an observation, never silently applied.
+    assert 'ai-fingerprint' in identity['script']
+    assert 'Gitea' in identity['script']['ai-fingerprint'] and 'nmap read this as' in identity['script']['ai-fingerprint']
+    # The model saw nmap's own evidence, and the refined product reached the exploit ranker.
+    assert 'i_like_gitea' in seen['evidence']
+    assert RecordingExploitManager.seen[0][1] == 'Gitea'
 
 
-def test_index_opens_the_latest_run_and_lists_the_others(viewer):
-    body = viewer.get('/').get_data(as_text=True)
+def test_fingerprinting_is_skipped_when_no_model_is_configured(batch):
+    ScriptedScanner.results = [dict(_GITEA)]
 
-    assert '/run/newer/10.0.0.8_22.json' in body
-    assert 'newer service' not in body
-    assert '10.0.0.1_80.json' not in body
-    assert '/run/older' in body
-    assert '(open)' in body
-    assert 'Apache.json' not in body
-    assert 'No scans yet.' not in body
+    def must_not_run(identity, evidence):
+        raise AssertionError('the model must not be called when fingerprinting is off')
 
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root'],
+                      fingerprint=must_not_run, enable_fingerprint=False).scan_and_report()
 
-def test_older_run_page_lists_only_that_run(viewer):
-    body = viewer.get('/run/older').get_data(as_text=True)
-
-    assert '/run/older/10.0.0.1_80.json' in body
-    assert '10.0.0.8_22.json' not in body
+    _, directory = _only_run(batch['root'])
+    identity = json.loads((directory / '10.0.0.5_3000.json').read_text())['finding']['identity']
+    assert identity['product'] == 'Golang net/http server'
+    assert 'ai-fingerprint' not in identity['script']
 
 
-def test_service_page_renders_the_stored_report(viewer):
-    body = viewer.get('/run/newer/10.0.0.8_22.json').get_data(as_text=True)
+def test_a_low_confidence_or_empty_refinement_keeps_nmaps_identity(batch):
+    ScriptedScanner.results = [dict(_GITEA)]
 
-    assert 'newer service' in body
-    assert 'Back to this scan' in body
-    assert 'href="/run/newer"' in body
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root'],
+                      enable_fingerprint=True,
+                      fingerprint=lambda i, e: {'product': 'Gitea', 'confidence': 'low', 'reason': 'maybe'}).scan_and_report()
 
-
-def test_a_report_written_before_findings_still_renders(tmp_path):
-    """Older reports carry their own evidence and a plain exploits list, with no finding block."""
-    _write_run(tmp_path, 'old', '2026-01-01T00:00:00+00:00', {
-        '10.0.0.1_80.json': {
-            'title': 'legacy service',
-            'exploits': ['unix/http/x [version-confirmed]'],
-            'discoveries': 'd', 'advise': 'a',
-            'evidence': [{'id': 'CVE-2021-41773', 'source': 'osv', 'url': 'https://osv.dev/vulnerability/x',
-                          'title': 't', 'summary': 's', 'references': []}],
-            'full_discovery_result': {'host': '10.0.0.1', 'port': 80},
-        },
-    })
-    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
-    body = webapp.app.test_client().get('/run/old/10.0.0.1_80.json').get_data(as_text=True)
-
-    assert 'legacy service' in body
-    assert 'unix/http/x [version-confirmed]' in body
-    # Its own evidence list survives, rather than being replaced by an empty lookup.
-    assert 'https://osv.dev/vulnerability/x' in body
+    _, directory = _only_run(batch['root'])
+    identity = json.loads((directory / '10.0.0.5_3000.json').read_text())['finding']['identity']
+    assert identity['product'] == 'Golang net/http server'  # low confidence is not applied
+    assert 'ai-fingerprint' not in identity['script']
 
 
-def test_missing_run_and_run_record_are_not_reports(viewer):
-    assert viewer.get('/run/missing').status_code == 404
-    assert viewer.get('/run/newer/run.json').status_code == 404
-    assert viewer.get('/run/newer/../Apache.json').status_code == 404
+def test_a_confidently_identified_service_is_not_sent_to_the_model(batch):
+    # Nmap already names a specific, non-web product, so there is nothing to refine.
+    ScriptedScanner.results = [{'host': '10.0.0.5', 'port': 22, 'name': 'ssh', 'product': 'OpenSSH',
+                                'version': '9.6p1', 'script': {'ssh-hostkey': 'ssh-ed25519 AAAA...'}}]
 
+    def must_not_run(identity, evidence):
+        raise AssertionError('a well-identified service must not be refined')
 
-def test_empty_report_folder_says_there_are_no_scans(tmp_path):
-    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
-    body = webapp.app.test_client().get('/').get_data(as_text=True)
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root'],
+                      fingerprint=must_not_run, enable_fingerprint=True).scan_and_report()
 
-    assert 'No scans yet.' in body
-
-
-def test_run_page_shows_coverage_for_a_host_with_no_open_ports(tmp_path):
-    directory = tmp_path / 'covered'
-    directory.mkdir()
-    (directory / 'run.json').write_text(json.dumps({
-        'targets': ['10.0.0.0/24'],
-        'start': '2026-06-01T00:00:00+00:00',
-        'finish': '2026-06-01T00:01:00+00:00',
-        'status': 'completed',
-        'summary': 'Checked 1 host.\n10.0.0.8: requested 17 TCP ports; no open ports.',
-        'coverage': [{
-            'host': '10.0.0.8',
-            'ports_requested': 17,
-            'protocols': ['tcp'],
-            'ports_open': [],
-            'services': [],
-        }],
-    }))
-    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
-
-    body = webapp.app.test_client().get('/run/covered').get_data(as_text=True)
-
-    assert 'Scan summary' in body
-    assert '10.0.0.8: requested 17 TCP ports; no open ports.' in body
-    assert 'no open ports' in body
-    assert 'No services were recorded.' in body
-
-
-def test_running_run_with_no_services_is_listed(tmp_path):
-    _write_run(
-        tmp_path, 'open-run', '2026-06-01T00:00:00+00:00', {},
-        status='running', finish=None,
-    )
-    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
-
-    body = webapp.app.test_client().get('/').get_data(as_text=True)
-
-    assert 'Status: running' in body
-    assert 'not yet' in body
-    assert 'No services were recorded.' in body
-
-
-def test_index_offers_compare_when_two_runs_exist(viewer):
-    body = viewer.get('/').get_data(as_text=True)
-
-    assert 'href="/compare"' in body
-    assert 'name="left"' in body
-    assert 'name="right"' in body
-
-
-def test_compare_page_reports_change_from_the_earlier_run(viewer):
-    body = viewer.get('/compare/newer/older').get_data(as_text=True)
-
-    assert 'Earlier: older' in body
-    assert 'Later: newer' in body
-    assert '10.0.0.8 22/tcp' in body
-    assert '10.0.0.1 80/tcp' in body
-
-
-def test_compare_rejects_a_missing_run_and_the_same_run_twice(viewer):
-    assert viewer.get('/compare/missing/newer').status_code == 404
-    assert viewer.get('/compare/newer/newer').status_code == 404
-    assert viewer.get('/compare/newer/../older').status_code == 404
-
-
-def test_compare_rejects_a_run_that_is_still_running(tmp_path):
-    _write_run(tmp_path, 'older', '2026-01-01T00:00:00+00:00', {
-        '10.0.0.1_80.json': {
-            'title': 'older service', 'exploits': [], 'discoveries': '', 'advise': '',
-            'full_discovery_result': {'host': '10.0.0.1', 'port': 80},
-        },
-    })
-    _write_run(
-        tmp_path, 'open-run', '2026-06-01T00:00:00+00:00', {},
-        status='running', finish=None,
-    )
-    webapp.app.config['REPORT_FOLDER'] = str(tmp_path)
-    webapp.app.config['OPEN_RUN'] = None
-    client = webapp.app.test_client()
-
-    assert client.get('/compare/older/open-run').status_code == 404
-    body = client.get('/compare').get_data(as_text=True)
-    assert 'open-run' not in body
-    assert 'Two saved scans are needed before they can be compared.' in body
+    _, directory = _only_run(batch['root'])
+    identity = json.loads((directory / '10.0.0.5_22.json').read_text())['finding']['identity']
+    assert identity['product'] == 'OpenSSH'

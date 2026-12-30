@@ -5,6 +5,7 @@ import { isRelationshipAllowed, RELATIONSHIP_SCHEMA, ROLE_PERMISSIONS } from "..
 import { matchScope, parseIdentifier, parseScopeEntry, splitIdentifiers } from "../dist/shared/identifiers.mjs";
 import { computeSecuritySummary, summarySentences } from "../dist/shared/security-report-model.mjs";
 import { attributeOwners, canvasNodes, computeHierarchy, computeVisibility, DEFAULT_FILTERS, descendants, searchNodes } from "../dist/shared/graph-model.mjs";
+import { compareRowLine } from "../dist/shared/compare-format.mjs";
 
 test("identifiers: valid addresses and hostnames are normalized", () => {
   assert.deepEqual(parseIdentifier(" 192.0.2.10 "), { ok: true, type: "ipv4", canonical: "192.0.2.10" });
@@ -47,6 +48,28 @@ test("roles: publishing is separate from drafting; readers hold no permissions",
   assert.ok(!ROLE_PERMISSIONS.operator.includes("report.publish"));
   assert.ok(ROLE_PERMISSIONS.reviewer.includes("report.publish"));
   assert.equal(ROLE_PERMISSIONS.reader.length, 0);
+});
+
+// ---------------------------------------------------------------- compare rows
+// The comparison API names version fields earlier_product/earlier_version/later_*; the row renderer
+// must read those, not a nonexistent from/to, or a "Versions changed" row shows only host:port.
+
+test("compare row: a versions_changed row shows the product and version that changed", () => {
+  const row = compareRowLine({
+    host: "10.0.0.5", port: 80, protocol: "tcp",
+    earlier_product: "Apache", earlier_version: "2.4.49",
+    later_product: "Apache", later_version: "2.4.50",
+  });
+  assert.equal(row, "10.0.0.5:80/tcp · Apache 2.4.49 → Apache 2.4.50");
+});
+
+test("compare row: a missing version part is dropped, not shown as blank", () => {
+  // Gitea exposes no version: the product still renders, with no trailing space or stray separator.
+  assert.equal(
+    compareRowLine({ host: "10.0.0.5", port: 3000, protocol: "tcp", earlier_product: "Golang net/http", later_product: "Gitea" }),
+    "10.0.0.5:3000/tcp · Golang net/http → Gitea");
+  // A port row (no version fields) is unaffected.
+  assert.equal(compareRowLine({ host: "10.0.0.5", port: 22, protocol: "tcp", service: "ssh" }), "10.0.0.5:22/tcp · ssh");
 });
 
 // ---------------------------------------------------------------- graph model

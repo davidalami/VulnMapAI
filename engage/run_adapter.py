@@ -91,6 +91,15 @@ def _observations_for_service(payload, host, port, protocol, observed_at):
         text = str(output)
         if not text.strip():
             continue
+        if script_id == 'ai-fingerprint':
+            # The AI fingerprint refinement is analysis, not NSE output; label it as such.
+            records.append({
+                'type': 'observation', 'asset': host, 'observedAt': observed_at, 'port': port,
+                'transport': protocol, 'obsKind': 'analysis:fingerprint',
+                'title': 'AI fingerprint — {}/{}'.format(port, protocol),
+                'value': {'text': text[:4000]},
+            })
+            continue
         records.append({
             'type': 'observation', 'asset': host, 'observedAt': observed_at, 'port': port,
             'transport': protocol, 'obsKind': 'nse:{}'.format(str(script_id)[:50]),

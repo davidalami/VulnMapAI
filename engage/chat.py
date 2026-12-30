@@ -15,8 +15,12 @@ from __future__ import annotations
 import os
 
 from config import DEFAULT_LLM_MODEL
+
+# Chat turns paused on a network action, awaiting the operator's approval. In-memory and
+# single-process, like the scan cancel flags: a pending action does not survive a restart.
+_PENDING = {}
 from constants import EngageChatConstants
-from engage.core import ApiError, can, forbidden, get_doc, invalid, not_found, only_fields
+from engage.core import ApiError, can, forbidden, get_doc, invalid, new_id, not_found, only_fields
 
 # Fields that describe bookkeeping rather than the record itself.
 _INTERNAL_FIELDS = frozenset((
@@ -396,12 +400,75 @@ def ask_about_node(ctx, user, engagement_id, node_id, body, client=None, injecta
     except LLMRequestError as error:
         print('[engage] chat request failed: {!r}'.format(error))
         raise ApiError(502, 'llm_failed', EngageChatConstants.LLM_FAILED)
-    answer = (result.get('answer') or '').strip()
-    if not answer:
-        raise ApiError(502, 'llm_failed', EngageChatConstants.EMPTY_REPLY)
-    return {
-        'answer': answer,
+    return _render_turn(result, client, labels, user, engagement_id, node_id)
+
+
+def _render_turn(result, client, labels, user, engagement_id, node_id):
+    """Shapes a loop result for the client: an answer, or an action awaiting approval."""
+    base = {
         'model': result.get('model') or client.model,
         'context': result.get('context') or labels,
         'trace': result.get('trace') or [],
     }
+    if result.get('status') == 'pending':
+        session_id = new_id('chat')
+        _PENDING[session_id] = {'engagementId': engagement_id, 'nodeId': node_id,
+                                'userId': user['id'], 'state': result['state']}
+        # A pending action must not accumulate stale sessions in a long-lived process.
+        if len(_PENDING) > 200:
+            for old in list(_PENDING)[:-200]:
+                _PENDING.pop(old, None)
+        return dict(base, status='pending', pending=result['pending'], sessionId=session_id, answer='')
+    answer = (result.get('answer') or '').strip()
+    if not answer:
+        raise ApiError(502, 'llm_failed', EngageChatConstants.EMPTY_REPLY)
+    return dict(base, status='answer', answer=answer)
+
+
+def resume_chat(ctx, user, engagement_id, node_id, body, client=None, injectables=None):
+    """
+    Resumes a paused chat turn by approving or rejecting the one action it is waiting on.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Requesting user.
+        engagement_id (str): Engagement identifier.
+        node_id (str): The node the chat is about.
+        body (dict): `sessionId` and `decision` (`approve` or `reject`).
+        client (LLMClient): Injected by tests.
+        injectables (AgentInjectables): Injected network-tool runners, for tests.
+
+    Returns:
+        dict: An answer, or the next action awaiting approval.
+
+    Raises:
+        ApiError: 403 without `graph.read`, 404 for an unknown session, 422 for a bad decision.
+    """
+    doc = get_doc(ctx, user, engagement_id)
+    if not can(user, 'graph.read'):
+        raise forbidden('Not permitted to discuss this engagement.')
+    only_fields(body, ['sessionId', 'decision'])
+    decision = body.get('decision')
+    if decision not in ('approve', 'reject'):
+        raise invalid('decision must be approve or reject.', {'field': 'decision'})
+    entry = _PENDING.get(body.get('sessionId'))
+    if (entry is None or entry['engagementId'] != engagement_id or entry['nodeId'] != node_id
+            or entry['userId'] != user['id']):
+        raise not_found()
+
+    from advising.llm import LLMClient, LLMConfigurationError, LLMRequestError
+    from engage.agent_loop import resume_agent_turn
+    if client is None:
+        try:
+            client = LLMClient(interactive=False, request_timeout=EngageChatConstants.REQUEST_TIMEOUT)
+        except LLMConfigurationError:
+            raise ApiError(503, 'llm_unconfigured', EngageChatConstants.NOT_CONFIGURED)
+
+    _PENDING.pop(body['sessionId'], None)
+    try:
+        result = resume_agent_turn(ctx, user, engagement_id, node_id, client, entry['state'],
+                                   decision, injectables=injectables)
+    except LLMRequestError:
+        raise ApiError(502, 'llm_failed', EngageChatConstants.LLM_FAILED)
+    context, _ = build_node_context(doc, user, node_id)
+    return _render_turn(result, client, result.get('context') or context, user, engagement_id, node_id)

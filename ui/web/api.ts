@@ -87,6 +87,8 @@ const e = (id: string) => `/api/engagements/${encodeURIComponent(id)}`;
 
 export interface AssetResult { input: string; status: "created" | "duplicate" | "rejected"; identifier?: string; nodeId?: string; reason?: string }
 export interface Capabilities {
+  /** Set when the saved workspace could not be read and this one started empty. */
+  storageNotice?: string;
   discovery: Array<{
     id: string;
     name: string;
@@ -99,6 +101,8 @@ export interface Capabilities {
     requires?: string[];
   }>;
   discoveryUnavailableReason: string;
+  singleUser?: boolean;
+  authMode?: "off" | "local" | "network";
   /** The one operation that acts on a target: a module the operator names. */
   execution: Array<{
     id: string;
@@ -130,7 +134,8 @@ export interface DiscoveryJob {
   identifier: string;
   operationId: string;
   settings: { topPorts: number; udp: boolean; ipv6: boolean };
-  status: "running" | "complete" | "failed";
+  /** `interrupted`: the server stopped before the job finished. */
+  status: "running" | "complete" | "failed" | "interrupted" | "canceled";
   stage: string;
   runId: string | null;
   importId: string | null;
@@ -145,7 +150,8 @@ export interface ModuleRunJob {
   identifier: string;
   port: number;
   transport: "tcp" | "udp";
-  status: "running" | "complete" | "failed";
+  /** `interrupted`: the server stopped before the job finished. */
+  status: "running" | "complete" | "failed" | "interrupted";
   stage: string;
   /** `session-opened` is the only proof of concept; `no-session` is an attempt. */
   outcome: "session-opened" | "no-session" | null;
@@ -158,6 +164,29 @@ export interface ModuleRunJob {
   evidenceId: string | null;
   startedByName: string;
   error: { code: string; message: string } | null;
+}
+/** One scan started from the New-scan flow: several targets into one engagement. */
+export interface ScanJob {
+  id: string; engagementId: string; targets: string[];
+  /** Canvas nodes for the single-host targets, shown as "scanning" while this job runs. */
+  nodeIds?: string[];
+  identifier: string;
+  settings: { topPorts: number; udp: boolean; ipv6: boolean };
+  status: "running" | "complete" | "failed" | "canceled" | "interrupted";
+  stage: string; runId: string | null; importId: string | null; startedByName: string;
+  error: { code: string; message: string } | null;
+}
+/** The diff between two finished runs, as orchestration/compare.py computes it. */
+export interface RunDiff {
+  earlier: { id: string; targets: string[]; start: string | null; status: string };
+  later: { id: string; targets: string[]; start: string | null; status: string };
+  ports_opened: Array<Record<string, unknown>>;
+  ports_closed: Array<Record<string, unknown>>;
+  versions_changed: Array<Record<string, unknown>>;
+  advisories_appeared: Array<Record<string, unknown>>;
+  advisories_disappeared: Array<Record<string, unknown>>;
+  modules_confirmed: Array<Record<string, unknown>>;
+  modules_unconfirmed: Array<Record<string, unknown>>;
 }
 /** One run directory written by the scanner. */
 export interface ScanRunInfo {
@@ -193,7 +222,13 @@ export interface ModuleResponse {
 export interface GraphViewInput { positions: Record<string, { x: number; y: number }>; visibleNodeIds: string[] }
 
 /** One answered question about the open node. */
+/** A network action the chat proposes, held until the operator approves or rejects it. */
+export interface ChatPending {
+  id: string; tool: string; arguments: Record<string, unknown>; summary: string;
+}
 export interface ChatReply {
+  /** `answer` when the model replied; `pending` when it is waiting on approval. */
+  status?: "answer" | "pending";
   answer: string;
   /** The model that answered. */
   model: string;
@@ -201,10 +236,29 @@ export interface ChatReply {
   context: string[];
   /** Closed-vocabulary tools the server ran for this answer, when any. */
   trace?: Array<{ tool: string; arguments: Record<string, unknown>; summary: string }>;
+  /** Present only when status is "pending": the action awaiting approval, and its session. */
+  pending?: ChatPending;
+  sessionId?: string;
 }
+
+export interface SettingsField {
+  key: string; label: string; secret: boolean; feature: string; placeholder: string;
+  source: "environment" | "saved" | "unset"; configured: boolean; editable: boolean; value?: string;
+}
+export interface SettingsDoc { fields: SettingsField[] }
+export interface HealthCheck {
+  id: string; label: string; status: "ok" | "warn" | "error"; detail: string;
+  required: boolean; feature: string;
+}
+export interface HealthReport { checks: HealthCheck[]; ok: boolean; blocking: string[] }
 
 export const api = {
   session: () => get<Session>("/api/session"),
+  logout: () => post<{ ok: boolean }>("/api/logout", {}),
+  health: () => get<HealthReport>("/api/health"),
+  settings: () => get<SettingsDoc>("/api/settings"),
+  saveSettings: (patch: Record<string, string>) => request<SettingsDoc>("PUT", "/api/settings", patch),
+  testLlm: () => post<{ ok: boolean; detail: string }>("/api/settings/test-llm", {}),
   switchUser: (userId: string) => post<Session>("/api/session", { userId }),
   capabilities: () => get<Capabilities>("/api/capabilities"),
   importers: () => get<ImporterInfo[]>("/api/importers"),
@@ -227,6 +281,8 @@ export const api = {
   /** Ask the configured model about the open node, in the context of the prior turns. */
   chat: (id: string, nodeId: string, body: { question: string; turns: Array<{ question: string; answer: string }> }) =>
     post<ChatReply>(`${e(id)}/nodes/${nodeId}/chat`, body),
+  chatResume: (id: string, nodeId: string, body: { sessionId: string; decision: "approve" | "reject" }) =>
+    post<ChatReply>(`${e(id)}/nodes/${nodeId}/chat/resume`, body),
   addEdge: (id: string, body: { sourceNodeId: string; targetNodeId: string; relationship: string }) => post<{ edge: GraphEdge; created: boolean }>(`${e(id)}/edges`, body),
 
   recordFinding: (id: string, body: Record<string, unknown>) => post<{ finding: Finding; nodeId: string; created: boolean }>(`${e(id)}/findings`, body),
@@ -251,6 +307,15 @@ export const api = {
   discovery: (id: string, jobId: string) => get<DiscoveryJob>(`${e(id)}/discoveries/${jobId}`),
   startDiscovery: (id: string, body: { operationId: string; nodeId: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
     post<DiscoveryJob>(`${e(id)}/discoveries`, body),
+  cancelDiscovery: (id: string, jobId: string) => post<DiscoveryJob>(`${e(id)}/discoveries/${jobId}/cancel`),
+  createAndScan: (body: { name?: string; targetsText: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
+    post<{ engagementId: string; engagement: Engagement; scan: ScanJob }>("/api/scans", body),
+  scans: (id: string) => get<ScanJob[]>(`${e(id)}/scans`),
+  compareRuns: (left: string, right: string) =>
+    get<RunDiff>(`/api/scan-runs/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`),
+  startScan: (id: string, body: { targetsText: string; topPorts: number; udp: boolean; ipv6: boolean }) =>
+    post<ScanJob>(`${e(id)}/scans`, body),
+  cancelScan: (id: string, jobId: string) => post<ScanJob>(`${e(id)}/scans/${jobId}/cancel`),
 
   moduleRuns: (id: string) => get<ModuleRunJob[]>(`${e(id)}/module-runs`),
   moduleRun: (id: string, jobId: string) => get<ModuleRunJob>(`${e(id)}/module-runs/${jobId}`),

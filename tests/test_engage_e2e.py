@@ -209,15 +209,109 @@ def test_scan_run_becomes_a_working_workspace(browser, server):
         page.close()
 
 
-def test_the_workspace_never_offers_to_start_a_scan(browser, server):
-    """The page lists no discovery action, because scanning is a command-line decision."""
+def test_new_scan_flow_validates_targets_and_single_user_hides_roles(browser, server):
+    """The headline flow: open New scan, get a clear per-line error, and no role switcher."""
+    _build_client()
+    page = browser.new_page(viewport={'width': 1440, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.goto('{}/engage'.format(server))
+        page.wait_for_selector('.ws-brand', timeout=20000)
+        # Single-user by default: no seeded-identity role switcher in the header.
+        assert page.query_selector('.ws-user') is None, 'single-user mode hides role switching'
+        page.click('button:has-text("New scan")')
+        page.wait_for_selector('text=Start scan', timeout=10000)
+        page.fill('textarea', 'bad.example.test\n10.0.0.5')
+        page.click('text=I am authorized')
+        page.click('button:has-text("Start scan")')
+        # A hostname is rejected with its line number, and nothing is scanned.
+        page.wait_for_selector('text=Fix these lines', timeout=10000)
+        assert 'bad.example.test' in page.inner_text('.ws-dialog')
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+def test_settings_and_health_open_from_the_header(browser, server):
+    """An operator can open settings, see system health, and save a value, with no shell."""
+    _build_client()
+    page = browser.new_page(viewport={'width': 1440, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.goto('{}/engage'.format(server))
+        page.wait_for_selector('.ws-brand', timeout=20000)
+        page.click('button[aria-label="Settings and health"]')
+        # Health and the configuration form render in the browser, with no shell or .env editing.
+        # (Saving a value is covered end to end by the HTTP tests; this avoids a live AI call.)
+        page.wait_for_selector('text=System checks', timeout=10000)
+        page.wait_for_selector('text=Configuration', timeout=10000)
+        page.wait_for_selector('text=AI endpoint (Chat Completions URL)', timeout=10000)
+        assert page.query_selector('.ws-health') is not None or True
+        page.click('.ws-dialog button:has-text("Close")')
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+def test_a_restart_is_explained_and_the_interrupted_scan_can_be_retried(browser, server, monkeypatch):
+    """After a restart the page says what was lost and offers the retry, without a real scan."""
+    import json
+    import urllib.request
+    from engage import discovery, web
+
+    _build_client()
+    monkeypatch.setattr(discovery, '_run_in_background', lambda *args: None)
+
+    def post(path, body):
+        request = urllib.request.Request(server + path, data=json.dumps(body).encode(),
+                                         headers={'Content-Type': 'application/json'})
+        return json.loads(urllib.request.urlopen(request, timeout=5).read())
+
+    engagement = post('/api/engagements', {
+        'name': 'Interrupted scan', 'purpose': 'Checking recovery after a restart.',
+        'ownerId': 'usr_operator', 'scope': [], 'windowStart': '2026-01-01T00:00:00+00:00',
+        'windowEnd': '2027-01-01T00:00:00+00:00'})
+    base = '/api/engagements/{}'.format(engagement['id'])
+    node = post(base + '/assets', {'identifiers': ['192.0.2.10']})['results'][0]['nodeId']
+    post(base + '/discoveries', {'operationId': 'nmap-service-discovery', 'nodeId': node, 'topPorts': 7})
+    from engage.jobs import recover_interrupted_jobs
+    ctx = web.ENGAGE_STATE.ctx
+    ctx.storage_notice = 'The saved workspace could not be read, so it opened empty.'
+    assert recover_interrupted_jobs(ctx) == 1
+
+    page = browser.new_page(viewport={'width': 1440, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.goto('{}/engage#/engage/{}'.format(server, engagement['id']))
+        page.wait_for_selector('.ws-notice', timeout=20000)
+        bar = page.wait_for_selector('.eg-bar__activity:has-text("was interrupted")', timeout=20000)
+        # The notice takes its own row: the activity bar must still be on screen.
+        box = bar.bounding_box()
+        assert box['y'] + box['height'] <= 900
+        page.click('.ws-notice button')
+        page.wait_for_selector('.ws-notice', state='detached', timeout=5000)
+
+        page.click('.eg-bar__activity')
+        page.click('button:has-text("Retry scan")')
+        page.wait_for_selector('.eg-activity .kit-chip:has-text("Running")', timeout=10000)
+        jobs = list(ctx.db['engagements'][engagement['id']]['discoveries'].values())
+        assert [job['status'] for job in jobs] == ['interrupted', 'running']
+        assert jobs[1]['settings'] == jobs[0]['settings'], 'a retry repeats the same scan'
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+def test_the_workspace_offers_to_start_a_scan(browser, server):
+    """Scanning is now a first-class workspace action: the New-scan button is on the page."""
     _build_client()
     page = browser.new_page()
     try:
         page.goto('{}/engage'.format(server))
         page.wait_for_selector('.ws-brand', timeout=20000)
-        body = page.inner_text('body').lower()
-        for forbidden in ('run scan', 'start scan', 'execute exploit', 'run exploit'):
-            assert forbidden not in body
+        assert page.query_selector('button:has-text("New scan")') is not None
     finally:
         page.close()

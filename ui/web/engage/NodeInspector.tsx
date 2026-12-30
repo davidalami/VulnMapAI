@@ -15,7 +15,8 @@ import {
 } from "../ui.tsx";
 import { actionsFor, contextFor, GROUP_ORDER } from "./action-registry.ts";
 import { chatKey, useChat, type ChatTurn } from "./chat-store.ts";
-import { afterWrite, discoveryRunningFor, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
+import type { ChatPending } from "../api.ts";
+import { afterWrite, assetScanningFor, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
 import { KIND_LABEL, kindCounts, KIND_PLURAL, presentNode } from "./entity-presenters.ts";
 import { useGraphView } from "./graph-view-store.ts";
 import { isCanvasKind } from "./graph-model.ts";
@@ -152,7 +153,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
             ["Observed", scan.coverage.observedAt ? formatDateTime(scan.coverage.observedAt) : null],
           ]} />
           {scan.coverage.summary ? <p className="kit-small kit-secondary kit-break">{scan.coverage.summary}</p> : null}
-          <p className="kit-small kit-muted">Coverage records what was probed and what answered. A port that did not answer is unknown, not closed for assessment purposes.</p>
         </Section>
       ) : null}
 
@@ -190,7 +190,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
               <Icon name="info" /><span className="kit-break">{note.note}</span>
             </div>
           ) : null)}
-          <p className="kit-small kit-muted">A match is version correlation. It is not proof that this asset is affected.</p>
         </Section>
       ) : null}
 
@@ -208,7 +207,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
               </li>
             ))}
           </ul>
-          <p className="kit-small kit-muted">Each is a finding in its own right, kept under this node because it was matched to this product. Opening one shows its review, remediation and evidence.</p>
         </Section>
       ) : null}
 
@@ -223,7 +221,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
               </ScanCard>
             ))}
           </ul>
-          <p className="kit-small kit-muted">A high rank does not authorize execution. Running one is a separate, operator-initiated action.</p>
         </Section>
       ) : null}
 
@@ -236,7 +233,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
               </li>
             ))}
           </ul>
-          <p className="kit-small kit-muted">Raw nmap script output, shown as inert text and never rendered as markup.</p>
         </Section>
       ) : null}
 
@@ -247,7 +243,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
       {scan.nextStep ? (
         <Section title="Suggested next step">
           <div className="kit-md kit-break"><Markdown remarkPlugins={[remarkGfm]}>{scan.nextStep}</Markdown></div>
-          <p className="kit-small kit-muted">A suggestion derived from the record above. It is not a finding and nothing was run to produce it.</p>
         </Section>
       ) : null}
     </>
@@ -257,7 +252,8 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
 function OverviewTab({ detail }: { detail: NodeDetail }) {
   const e = detail.node.entity;
   const discoveries = useEngage((s) => s.discoveries);
-  const assetScanning = discoveryRunningFor(detail.node.id, discoveries);
+  const scans = useEngage((s) => s.scans);
+  const assetScanning = assetScanningFor(detail.node.id, discoveries, scans);
   // Linked entities names the structural neighbours only. Observations and findings are attributes
   // of this node: they appear in the sections below, not as peers in this list.
   const linkedCanvas = detail.linked.filter((l) => isCanvasKind(l.entityKind));
@@ -268,7 +264,6 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
       {e.kind === "finding" ? (
         <Section title="Validation rationale">
           <Text value={e.validationRationale} />
-          {e.validation !== "confirmed" ? <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Severity describes potential impact. It does not mean the weakness has been confirmed on this asset.</p> : null}
         </Section>
       ) : null}
       {e.kind === "remediation" ? <Section title="Recommendation"><Text value={e.recommendation} /></Section> : null}
@@ -276,7 +271,7 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
         <Section title="Scope association">
           {detail.scope.entry
             ? <p>In scope — matches permitted-asset entry {mono(detail.scope.entry)}.</p>
-            : <p className="kit-muted">Not listed under a permitted-asset entry yet. Adding the target or running approved discovery records it here.</p>}
+            : <p className="kit-muted">Not in a permitted-asset entry yet.</p>}
           <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Permitted assets: {detail.scope.permitted.join(", ")}</p>
         </Section>
       ) : null}
@@ -307,7 +302,8 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
 
 function DetailsTab({ detail }: { detail: NodeDetail }) {
   const discoveries = useEngage((s) => s.discoveries);
-  const assetScanning = discoveryRunningFor(detail.node.id, discoveries);
+  const scans = useEngage((s) => s.scans);
+  const assetScanning = assetScanningFor(detail.node.id, discoveries, scans);
   const e = detail.node.entity;
   const users = useApp((s) => s.users);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
@@ -331,7 +327,6 @@ function DetailsTab({ detail }: { detail: NodeDetail }) {
               ["KEV", e.kev ? `${e.kev.listed ? "Listed" : "Not listed"} as of ${e.kev.date} — ${e.kev.source}` : <span className="kit-muted">Unknown</span>],
               ["Exposure", titleCase(e.exposure)], ["Asset importance", titleCase(e.assetImportance)], ["Origin", titleCase(e.origin)],
             ]} />
-            <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Advisory metadata is attributed information. It is not proof that this asset is affected.</p>
           </Section>
           <Section title="Limitations"><Text value={e.limitations} /></Section>
           {e.dispositionDetail ? (
@@ -343,7 +338,6 @@ function DetailsTab({ detail }: { detail: NodeDetail }) {
       {e.kind === "observation" ? (
         <Section title="Recorded value">
           <Rows rows={Object.entries(e.value).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : v === null ? null : mono(String(v))])} />
-          <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Recorded values are immutable source data and are shown as plain text.</p>
         </Section>
       ) : null}
       {e.kind === "remediation" ? (
@@ -531,7 +525,6 @@ function ActionsTab({ node }: { node: GraphNode }) {
           </Section>
         );
       })}
-      <p className="kit-small kit-muted">These are reviewed, operator-initiated actions. Only two touch an asset: approved discovery and running a module you name — both re-check the target against this engagement&apos;s scope before they start.</p>
     </>
   );
 }
@@ -564,7 +557,6 @@ function HistoryTab({ detail }: { detail: NodeDetail }) {
             ))}
           </ul>
         )}
-        <p className="kit-small kit-muted">Source observations are immutable. Reconciliation updates the current summary and keeps earlier records.</p>
       </Section>
     </>
   );
@@ -646,7 +638,9 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
   const unavailable = useApp((s) => s.capabilities?.chatUnavailableReason);
   const canRead = useApp((s) => s.permissions.includes("graph.read"));
   const [question, setQuestion] = useState("");
+  const [pending, setPending] = useState<{ sessionId: string; action: ChatPending; question: string } | null>(null);
   const submit = useSubmit();
+  const decide = useSubmit();
   const endRef = useRef<HTMLDivElement>(null);
   // A ref, not the `busy` state: two Enter presses in one frame both read the pre-render value.
   const inFlight = useRef(false);
@@ -663,16 +657,35 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
     submit.run(async () => {
       try {
         const reply = await api.chat(engagementId, nodeId, { question: text, turns: prior });
-        // The identity may have changed while the request was in flight; the answer belongs to
-        // whoever asked, and their thread is the one it goes into.
-        useChat.getState().append(askedFor, {
-          question: text, answer: reply.answer, context: reply.context ?? [],
-          model: reply.model, at: new Date().toISOString(),
-        });
+        if (reply.status === "pending" && reply.pending && reply.sessionId) {
+          setPending({ sessionId: reply.sessionId, action: reply.pending, question: text });
+        } else {
+          useChat.getState().append(askedFor, {
+            question: text, answer: reply.answer, context: reply.context ?? [],
+            model: reply.model, at: new Date().toISOString(),
+          });
+        }
         setQuestion("");
       } finally {
         inFlight.current = false;
       }
+    });
+  };
+  const resolvePending = (decision: "approve" | "reject") => {
+    const current = pending;
+    if (!current) return;
+    void decide.run(async () => {
+      const reply = await api.chatResume(engagementId, nodeId, { sessionId: current.sessionId, decision });
+      if (reply.status === "pending" && reply.pending && reply.sessionId) {
+        setPending({ sessionId: reply.sessionId, action: reply.pending, question: current.question });
+        return;
+      }
+      setPending(null);
+      useChat.getState().append(key, {
+        question: current.question, answer: reply.answer, context: reply.context ?? [],
+        model: reply.model, at: new Date().toISOString(),
+      });
+      if (decision === "approve") void afterWrite();
     });
   };
   const disabledReason = !canRead ? "Your role is not permitted to read this engagement."
@@ -683,7 +696,7 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
       <Section title="Discuss this finding" aside={turns.length ? <Button small onClick={() => useChat.getState().clear(key)}>Clear</Button> : null}>
         <p className="kit-small kit-secondary">
           Answers come from this engagement&apos;s committed record — the node, what it links to, the evidence
-          you may read, and what earlier steps found. The model cannot scan, run a module or change anything.
+          you may read, and what earlier steps found. The model can propose a scan or a module run, but nothing touches a target until you approve it.
         </p>
         <Rows rows={[
           ["Model", chat?.model ? mono(chat.model) : <span className="kit-muted">Not configured</span>],
@@ -708,6 +721,19 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
           ))}
         </ol>
       )}
+      {pending ? (
+        <div className="kit-banner kit-banner--warn eg-approve" role="alertdialog" aria-label="Approve action">
+          <Icon name="alert" />
+          <div className="kit-grow">
+            <strong>The assistant wants to run a live action.</strong>
+            <p className="kit-small kit-break" style={{ margin: "4px 0" }}>{pending.action.summary}</p>
+            <div className="kit-row-wrap" style={{ marginTop: 6 }}>
+              <Button small variant="danger" busy={decide.busy} onClick={() => resolvePending("approve")}>Approve and run</Button>
+              <Button small busy={decide.busy} onClick={() => resolvePending("reject")}>Reject</Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <Section title="Ask a question">
         <textarea
           className="kit-textarea" aria-label="Question about this record" value={question}

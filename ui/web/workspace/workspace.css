@@ -1,6 +1,13 @@
 /* Workspace shell. Uses --kit-* tokens only. */
 .ws { display: grid; grid-template-rows: 48px minmax(0, 1fr); height: 100%; }
 .ws-top { display: flex; align-items: center; gap: var(--kit-space-3); padding: 0 var(--kit-space-3); background: var(--kit-surface); border-bottom: 1px solid var(--kit-border); min-width: 0; }
+.ws--notice { grid-template-rows: 48px auto minmax(0, 1fr); }
+.ws-notice { border-radius: 0; border-width: 0 0 1px; }
+.ws-health { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--kit-border); background: var(--kit-surface); font-size: var(--kit-text-sm); cursor: pointer; }
+.ws-health.is-error { border-color: var(--kit-danger); color: var(--kit-danger); }
+.ws-health.is-warn { border-color: var(--kit-sev-medium-border); color: var(--kit-warning-text); }
+.kit-ok { color: var(--kit-sev-resolved-text); }
+.kit-danger { color: var(--kit-danger); }
 .ws-body { min-height: 0; position: relative; }
 .ws-brand { display: inline-flex; align-items: center; gap: var(--kit-space-2); font-weight: 700; font-size: var(--kit-text-base); color: var(--kit-text); text-decoration: none; white-space: nowrap; }
 .ws-brand__mark { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 8px; background: var(--kit-accent); color: var(--kit-on-accent); }
@@ -73,3 +80,6 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   .ws-user { padding: 0 6px; }
   .ws-popover__panel { position: fixed; top: 52px; left: 8px; right: 8px; min-width: 0; max-width: none; }
 }
+.ns-preset { display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; border: 1px solid var(--kit-border); border-radius: var(--kit-radius-control); cursor: pointer; min-width: 150px; }
+.ns-preset.is-on { border-color: var(--kit-accent); background: var(--kit-accent-soft); }
+.ns-adv { background: none; border: none; color: var(--kit-accent-text); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: var(--kit-text-sm); }

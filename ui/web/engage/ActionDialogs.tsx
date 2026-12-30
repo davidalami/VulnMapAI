@@ -256,7 +256,6 @@ function Advisories({ nodeId }: { nodeId: string }) {
                 ))}
               </ul>
             )}
-            <p className="kit-small kit-muted">Recording a reference creates a potential finding with attributed severity. It does not test or confirm anything.</p>
           </>
         ) : null}
       </div>
@@ -565,8 +564,8 @@ function Modules({ nodeId }: { nodeId: string }) {
       description: `Metasploit module \`${c.path}\` mentions this product in its name or description.`,
       severityRationale: "No severity is attributed: a module reference is not a finding.",
       limitations: c.versionConfirmed
-        ? "The discovered version text appears in the module. That is a reference, not a test: the module was not run and the target was not probed for this weakness."
-        : "Matched on product name only. The discovered version does not appear in the module, so applicability is unknown.",
+        ? "The discovered version appears in the module."
+        : "Matched on product name only.",
     });
     await afterWrite();
     load();
@@ -594,10 +593,10 @@ function Modules({ nodeId }: { nodeId: string }) {
               <div className="kit-stack-sm" role="status" aria-live="polite">
                 <div className="kit-row">
                   <span className="kit-grow kit-break">{run.stage} <span className="kit-mono kit-small">{run.modulePath}</span></span>
-                  <Chip tone={run.status === "complete" ? (run.outcome === "session-opened" ? "error" : "resolved") : run.status === "failed" ? "error" : "warn"}>{titleCase(run.status)}</Chip>
+                  <Chip tone={run.status === "complete" ? (run.outcome === "session-opened" ? "danger" : "resolved") : run.status === "failed" || run.status === "interrupted" ? "danger" : "warn"}>{titleCase(run.status)}</Chip>
                 </div>
                 {running ? <p className="kit-small kit-muted">Against {run.identifier}:{run.port}/{run.transport}. A launch can take a few minutes.</p> : null}
-                {run.status === "failed" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{run.error?.message ?? "The module run failed."}</span></div> : null}
+                {run.status === "failed" || run.status === "interrupted" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{run.error?.message ?? "The module run failed."}</span></div> : null}
                 {run.status === "complete" && run.outcome === "session-opened"
                   ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>A session opened. It is recorded as a critical finding and the run as evidence.</span></div> : null}
                 {run.status === "complete" && run.outcome === "no-session"
@@ -624,7 +623,7 @@ function Modules({ nodeId }: { nodeId: string }) {
                     {confirming?.path === c.path ? (
                       <div className="kit-banner kit-banner--warn">
                         <Icon name="alert" />
-                        <span className="kit-grow">Run <span className="kit-mono">{c.path}</span> against {node.label}? This launches Metasploit and may change the target. Authorization is yours, not the ranking&apos;s.</span>
+                        <span className="kit-grow">Run <span className="kit-mono">{c.path}</span> against {node.label}? This launches Metasploit against a real target and may change it. Authorization is yours, not the ranking&apos;s.</span>
                         <Button small variant="danger" busy={submit.busy} onClick={() => start(c)}>Authorize and run</Button>
                         <Button small onClick={() => setConfirming(null)} disabled={submit.busy}>Cancel</Button>
                       </div>
@@ -646,7 +645,6 @@ function Modules({ nodeId }: { nodeId: string }) {
                 ))}
               </ul>
             )}
-            <p className="kit-small kit-muted">“Version confirmed” means the discovered version text appears in the module. Recording one is a reference, not proof the target is exploitable. Running one is your authorization: the server re-checks the target against this engagement&apos;s scope before it launches, and only a session counts as proof.</p>
           </>
         ) : null}
       </div>
@@ -677,7 +675,6 @@ function Relevance({ nodeId }: { nodeId: string }) {
           <legend>Relevance to the assessment</legend>
           <div className="kit-stack-sm">{RELEVANCE_STATES.map((r) => <label key={r} className="kit-check"><input type="radio" name="relevance" checked={relevance === r} onChange={() => setRelevance(r)} />{titleCase(r)}</label>)}</div>
         </fieldset>
-        <p className="kit-small kit-muted">Only the review flag changes. The recorded value and its source artifact stay as imported.</p>
       </div>
     </Dialog>
   );
@@ -736,9 +733,13 @@ function Discovery({ nodeId }: { nodeId: string }) {
   }
 
   const running = job?.status === "running";
+  const cancel = () => submit.run(async () => {
+    const next = await api.cancelDiscovery(engagementId, job!.id);
+    useEngage.getState().upsertDiscovery(next); setJob(next);
+  });
   return (
     <Dialog title="Start discovery" subtitle={`Target ${node.label} · ${operation.name}`} onClose={close} busy={submit.busy}
-      footer={job ? <Button onClick={close}>Close</Button>
+      footer={job ? <><Button onClick={close}>Close</Button>{running ? <Button variant="danger" busy={submit.busy} onClick={cancel}>Cancel scan</Button> : null}{job.status === "failed" || job.status === "interrupted" || job.status === "canceled" ? <Button variant="primary" icon="refresh" busy={submit.busy} onClick={start}>Retry</Button> : null}</>
         : <><Button onClick={close} disabled={submit.busy}>Cancel</Button><Button variant="primary" icon="crosshair" busy={submit.busy} disabledReason={portError} onClick={start}>Start discovery</Button></>}>
       <div className="kit-stack">
         {submit.error ? <ErrorBanner error={submit.error} /> : null}
@@ -750,13 +751,12 @@ function Discovery({ nodeId }: { nodeId: string }) {
             </Field>
             <label className="kit-check"><input type="checkbox" checked={udp} onChange={(e) => setUdp(e.target.checked)} />Also scan UDP</label>
             <label className="kit-check"><input type="checkbox" checked={ipv6} onChange={(e) => setIpv6(e.target.checked)} />Allow this IPv6 target</label>
-            <p className="kit-small kit-muted">This runs nmap against the target: open ports first, then version detection and the discovery script category. Nothing is exploited. Results are imported into this engagement and appear on the graph.</p>
           </>
         ) : (
           <div className="kit-stack-sm" role="status" aria-live="polite">
-            <div className="kit-row"><span className="kit-grow">{job.stage}</span><Chip tone={job.status === "complete" ? "resolved" : job.status === "failed" ? "error" : "warn"}>{titleCase(job.status)}</Chip></div>
+            <div className="kit-row"><span className="kit-grow">{job.stage}</span><Chip tone={job.status === "complete" ? "resolved" : job.status === "failed" || job.status === "interrupted" || job.status === "canceled" ? "danger" : "warn"}>{titleCase(job.status)}</Chip></div>
             {running ? <p className="kit-small kit-muted">Scanning {job.identifier}. This can take a minute on a large port range.</p> : null}
-            {job.status === "failed" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{job.error?.message ?? "The discovery run failed."}</span></div> : null}
+            {job.status === "failed" || job.status === "interrupted" || job.status === "canceled" ? <div className="kit-banner kit-banner--error"><Icon name="alert" /><span>{job.error?.message ?? "The discovery run failed."}</span></div> : null}
             {job.status === "complete" ? <div className="kit-banner kit-banner--ok"><Icon name="check" /><span>Discovery finished and its results were imported into this engagement.</span></div> : null}
           </div>
         )}

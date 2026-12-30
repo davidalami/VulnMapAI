@@ -7,18 +7,26 @@ scanner the command line uses. Nothing here accepts a command string, a raw nmap
 arbitrary scan target from the model.
 
 What it does *not* do is exploit anything. The run finds open ports, then detects versions and
-runs the discovery script category — the same passes `main.py --scope` runs. It writes a normal
+runs the discovery script category — the same two passes every scan runs. It writes a normal
 run directory under `report/`, which the workspace then imports through the ordinary pipeline,
 so a discovery result is indistinguishable from a scan the operator started by hand.
 """
 
 from __future__ import annotations
 
+
 import threading
 
+from constants import ScanServiceConstants
 from engage.core import get_doc, invalid, new_id, not_found, only_fields, require_permission
 from engage.identifiers import parse_identifier
+from engage.jobs import fail_run
 from orchestration.run_store import create_scan_run
+from orchestration.scan_service import ScanCancelled, run_scan
+
+# A cancel flag per running discovery job. The scan loop checks it between services, so a scan
+# stops at the next checkpoint rather than being killed mid-probe.
+_CANCELS = {}
 
 # Bounds the operator cannot exceed, whatever they ask for.
 MIN_PORTS = 1
@@ -155,6 +163,7 @@ def start_discovery(ctx, user, engagement_id, body, scanner_factory=None, runner
     }
     # Recorded on the engagement so the activity bar can show it and a reload can find it.
     doc.setdefault('discoveries', {})[job['id']] = job
+    _CANCELS[job['id']] = threading.Event()
     ctx.save()
     ctx.emit(engagement_id, 'import.status', {'discovery': job})
 
@@ -162,15 +171,49 @@ def start_discovery(ctx, user, engagement_id, body, scanner_factory=None, runner
     return job
 
 
+def cancel_discovery(ctx, user, engagement_id, job_id):
+    """
+    Asks a running discovery job to stop at its next checkpoint.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        engagement_id (str): Engagement identifier.
+        job_id (str): Discovery job identifier.
+
+    Returns:
+        dict: The job, which finishes as canceled shortly after.
+
+    Raises:
+        ApiError: 403 without `import.run`, 404 for an unknown job, 422 when it already finished.
+    """
+    doc = get_doc(ctx, user, engagement_id)
+    require_permission(ctx, user, doc, 'import.run', 'cancel discovery operations')
+    job = doc.get('discoveries', {}).get(job_id)
+    if job is None:
+        raise not_found()
+    if job['status'] != 'running':
+        raise invalid('This scan is {} and can no longer be canceled.'.format(job['status']))
+    event = _CANCELS.get(job_id)
+    if event is not None:
+        event.set()
+    return _update(ctx, engagement_id, job_id, stage='Canceling') or job
+
+
 def _run_in_background(ctx, user, engagement_id, job_id, request, scanner_factory, runner):
     """Runs discovery off the request thread, then imports what it produced."""
     def work():
         try:
             _execute(ctx, user, engagement_id, job_id, request, scanner_factory, runner)
+        except ScanCancelled:
+            _update(ctx, engagement_id, job_id, status='canceled', stage='Canceled',
+                    error={'code': 'canceled', 'message': ScanServiceConstants.CANCELLED})
         except Exception as error:  # a failed scan must leave the engagement usable
             print('[engage] discovery failed: {}'.format(error))
             _update(ctx, engagement_id, job_id, status='failed', stage='Failed',
                     error={'code': 'scan_failed', 'message': str(error)[:500]})
+        finally:
+            _CANCELS.pop(job_id, None)
 
     thread = threading.Thread(target=work, daemon=True)
     thread.start()
@@ -212,87 +255,37 @@ def _execute(ctx, user, engagement_id, job_id, request, scanner_factory, runner)
     run = create_scan_run(REPORT_DIR, [request['identifier']])
     _update(ctx, engagement_id, job_id, runId=run.id, stage='Scanning')
 
-    if runner is not None:
-        runner(run, request)
-    else:
-        from recon.async_scanner import NetworkScanner
-        factory = scanner_factory or (lambda: NetworkScanner(
-            [request['identifier']], top_ports=request['topPorts'],
-            udp=request['udp'], ipv6=request['ipv6'], output_dir=run.directory))
-        scanner = factory()
-        found = []
-        for result in scanner.execute_scan():
-            found.append(result)
-        _write_results(run, request, found, scanner)
+    event = _CANCELS.get(job_id)
+    cancelled = event.is_set if event is not None else (lambda: False)
+
+    def on_progress(info):
+        _update(ctx, engagement_id, job_id, stage=info['stage'])
+
+    try:
+        if runner is not None:
+            runner(run, request)
+        else:
+            scanner = None
+            if scanner_factory is not None:
+                scanner = scanner_factory()
+            else:
+                from recon.async_scanner import NetworkScanner
+                scanner = NetworkScanner(
+                    [request['identifier']], top_ports=request['topPorts'],
+                    udp=request['udp'], ipv6=request['ipv6'], output_dir=run.directory)
+            # No authorized modules: the workspace scan ranks and looks up advisories, and never
+            # launches anything. Execution stays its own operator-authorized operation.
+            run_scan([request['identifier']], top_ports=request['topPorts'], report_root=REPORT_DIR,
+                     udp=request['udp'], ipv6=request['ipv6'], run=run, scanner=scanner,
+                     on_progress=on_progress, cancelled=cancelled)
+    finally:
+        # A run that finished is left alone; anything else stopped early and must not stay
+        # `running`, because nothing will ever finish it.
+        fail_run(REPORT_DIR, run.id)
 
     _update(ctx, engagement_id, job_id, stage='Importing results')
     import_id = _import_run(ctx, user, engagement_id, run.id)
     _update(ctx, engagement_id, job_id, status='complete', stage='Done', importId=import_id)
-
-
-def _write_results(run, request, found, scanner):
-    """
-    Writes the run's coverage and a service report per discovered port.
-
-    This mirrors what the batch scan records, so the adapter and the workspace read the run the
-    same way they read a hand-started one.
-
-    Args:
-        run: The scan run.
-        request (dict): The validated request.
-        found (list): Records yielded by the scanner.
-        scanner: The scanner, for the observed hosts and open ports.
-    """
-    observed = list(getattr(scanner, 'observed_hosts', []) or [])
-    for item in found:
-        host = item.get('host')
-        port = item.get('port')
-        if host is None or port is None:
-            continue
-        payload = {
-            'title': item.get('service') or 'unknown',
-            'finding': {
-                'identity': {
-                    'host': str(host), 'port': port, 'protocol': item.get('protocol') or 'tcp',
-                    'product': item.get('product') or '', 'version': item.get('version') or '',
-                    'service': item.get('service') or '',
-                    'script': item.get('script') or {},
-                    'cpe': item.get('cpe') or '',
-                },
-                'candidates': [], 'advisory_ids': [], 'advisory_reason': '', 'advisory_match': '',
-                'status': 'ranked', 'proof_of_concept': None,
-            },
-            'discoveries': '',
-            'advise': '',
-            'full_discovery_result': {'host': str(host), 'port': port,
-                                      'protocol': item.get('protocol') or 'tcp'},
-        }
-        run.write_service(str(host), port, payload, item.get('protocol') or 'tcp')
-    open_ports = list(getattr(scanner, 'open_ports', []) or [])
-    hosts = []
-    for item in open_ports:
-        if item['host'] not in hosts:
-            hosts.append(item['host'])
-    for host in observed:
-        if host not in hosts:
-            hosts.append(host)
-    coverage = [{
-        'host': host,
-        'ports_requested': request['topPorts'],
-        'protocols': ['tcp', 'udp'] if request['udp'] else ['tcp'],
-        'ports_open': [{'port': item['port'], 'protocol': item['protocol']}
-                       for item in open_ports if item['host'] == host],
-        'services': [{'port': item['port'], 'protocol': item['protocol'],
-                      'advisory_lookup': 'skipped',
-                      'advisory_reason': 'Discovery ran from the workspace; advisory lookup and '
-                                         'ranking run in a batch scan.',
-                      'ranking': 'none'}
-                     for item in open_ports if item['host'] == host],
-    } for host in hosts]
-    summary = 'Discovered {} host{} with {} open port{}.'.format(
-        len(hosts), '' if len(hosts) == 1 else 's', len(open_ports),
-        '' if len(open_ports) == 1 else 's')
-    run.finish('completed', advisories={}, coverage=coverage, summary=summary)
 
 
 def _import_run(ctx, user, engagement_id, run_id):

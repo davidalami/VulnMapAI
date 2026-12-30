@@ -1,53 +1,45 @@
 # VulnMapAI — Agent Guide
 
-This file is for coding agents that run VulnMapAI or work in this repo. VulnMapAI scans hosts with nmap, ranks Metasploit candidates, and writes a JSON report. It does not test web apps, APIs, or source trees.
+This file is for coding agents working in this repo. VulnMapAI is a **browser-only** tool: it scans
+hosts with nmap, ranks Metasploit candidates, looks up advisories, and curates the results in the
+Engage workspace. There is no command-line scan or report viewer, and no installable skills. It does
+not test web apps, APIs, or source trees.
 
-Installable workflows, for this checkout or another project:
-
-```bash
-npx skills add davidalami/VulnMapAI
-```
-
-- `scan-with-vulnmapai` — unattended scan. This is the default. Full steps in `skills/scan-with-vulnmapai/SKILL.md`.
-- `interactive-assessment-with-vulnmapai` — conversational loop with a confirmation prompt. Use it only when the user asks for that loop. Full steps in `skills/interactive-assessment-with-vulnmapai/SKILL.md`.
-
-Run both commands from a VulnMapAI checkout. `LLM_URL` and `LLM_KEY` must already be in `.env`. During a batch scan a missing value blocks on `input()` while the first report is prepared. During an interactive session the planner prints that it could not be reached and takes no action.
-
-## Batch scan
+## Running it
 
 ```bash
-.venv/bin/python main.py --scope <ip-or-cidr> --top_ports 500
+# From a checkout (build the client once):
+cd ui && npm ci && npm run build && cd ..
+.venv/bin/python main.py        # serves http://127.0.0.1:1337 ; open the access link it prints
+# Or, with Docker, the whole thing in one command:
+./launch.sh                     # or docker compose up -d --build
 ```
 
-`--scope` is required. Repeat it for more than one network. It accepts IPs and CIDRs and rejects hostnames. Do not pass positional targets. The scan finds open ports first, then runs version detection and scripts only on those ports. `--udp` and `--ipv6` are off unless passed. An IPv6 `--scope` needs `--ipv6`.
+`main.py` only starts the web server; the listen address and port come from the environment
+(`VULNMAPAI_HOST`, loopback by default; `config.SERVER_PORT`). Scanning, exploitation, chat and
+reports all happen in the browser. `LLM_URL`/`LLM_KEY` are optional and set in the UI (Settings) or
+the environment; a scan still produces advisories and ranked modules with no model configured.
 
-Use `python` only when `.venv/bin/python` is absent. If `nmap` is missing, use the image instead of installing it. The image entrypoint is `python /app/main.py`, so arguments append. Do not replace the entrypoint with bash.
+## How a scan runs
 
-```bash
-docker run --rm --env-file .env -v "$PWD":/app -p 1337:1337 quantumcrack/vulnmapai-final:latest --scope <ip-or-cidr> --top_ports 500
-```
+A scan is started from the workspace (**New scan**, or per-node discovery), goes through the one
+engine in `orchestration/scan_service.py` (built on `orchestration/pentest.py`), and writes a run
+directory under `report/` (`config.REPORT_DIR`, under `VULNMAPAI_DATA_DIR`). `run.json` records
+`targets`, `start`, `finish`, `status`, `advisories`, `coverage`, `summary` and token `usage`. One
+JSON file per service (`<host>_<port>.json`, `_udp` for UDP) carries the finding: identity, ranked
+`candidates`, `advisory_ids`, `status` and `proof_of_concept` (null unless an authorized module
+opened a session). The workspace imports a run through `engage/run_adapter.py`.
 
-The process stays up after a finished scan and serves http://localhost:1337/. Pass `--no-serve` to write the run and exit instead. Exit 0 means the scan finished. A non-zero exit means it failed.
-
-To reopen a saved run without scanning, pass `--serve`. `--serve` does not take `--scope` and does not start a scan. With no name it opens the latest run. `--serve <run-directory>` opens that run. The page lists earlier runs with start, targets, and status, and `/compare` compares two runs: ports that opened or closed, versions that changed, advisories that appeared or disappeared, and modules that became version-confirmed or stopped matching.
-
-```bash
-.venv/bin/python main.py --serve
-.venv/bin/python main.py --serve <run-directory>
-```
-
-Each scan is a new directory under `report/`. Older directories are kept. `run.json` records `targets`, `start`, `finish`, and `status` (`running`, `completed`, or `failed`), plus `advisories`: every advisory retrieved in the run, once per host, with the ports that matched. It also records `coverage`, one row per host the scan checked, and `summary`, written from those rows and the stored advisories. A coverage row names the host, the ports requested, the ports that were open, and for each open service whether the advisory lookup ran, was skipped, or failed and why, and whether ranking used Baseten or the local heuristic. A host with no open ports still gets a row. The same directory holds the nmap XML from both passes, named `nmap-pass1-*.xml` and `nmap-pass2-*.xml`, and any allowlisted follow-up check as `nmap-check-*.xml`. Read a run only after `status` is `completed` or `failed`. The directory this command wrote is the one with the latest `start`.
-
-One JSON file is written per discovered service, named `<host>_<port>.json` for TCP and `<host>_<port>_udp.json` for UDP, and only after its payload is complete. A host outside `--scope` is not written.
-
-The payload keys are `title`, `finding`, `discoveries`, `advise`, and `full_discovery_result`. The `finding` is the record: an `identity` (host, port, protocol, product, version, script output, and the CPE nmap reported), `candidates` (`path`, `version_confirmed`, `relevance`, best first), `advisory_ids` naming records in `run.json`, `advisory_reason` when the lookup produced nothing, `advisory_match` when a version-less CPE match may be broader than the service, a `status` of `ranked`, `version-confirmed`, or `executed`, and `proof_of_concept`, which is null unless an authorized module returned a session. The ranked candidates are kept whether or not execution was authorized. A high rank does not authorize execution. With no CVE id, lookup uses the CPE first and falls back to a keyword search.
-
-## Interactive assessment
-```bash
-.venv/bin/python main.py --interactive --scope <cidr-or-ip>
-```
-
-`--scope` is required and is the only target list. It accepts IPs and CIDRs. Hostnames are rejected. `--udp` and `--ipv6` work here too, and an IPv6 scope needs `--ipv6`. A scan uses the same two passes as a batch scan. The session prompts `y/N` before each network action and treats anything other than `y` or `yes` as no. Do not pass `--auto-approve` unless the user asked to skip that prompt. This mode does not write a run directory and does not start the viewer.
+Nmap's `-sV` names the server technology (a Gitea instance on 3000 reads as a "Golang net/http
+server"), so when a model is configured `PenetrationTester._fingerprint` refines the identity from
+nmap's own probe and NSE evidence (`advising/fingerprint.py`, prompt `fingerprint_service_prompt`)
+before ranking and the advisory lookup — a better product sharpens both. It runs only for a generic
+or web-stack label with evidence to read (`_worth_refining`), caches per identity, is capped per run
+(`FINGERPRINT_CALL_CAP`), and applies a change only at medium/high confidence. The reason is stored
+as an `ai-fingerprint` script entry (surfaced by `run_adapter.py` as an `analysis:fingerprint`
+observation), never applied silently. With no model (`enable_fingerprint` off) nmap's identity
+stands. The heuristic `recon/nmap_identity.py::refine_service_identity` still runs first in the
+scanner and importer and needs no model.
 
 ## Engage workspace
 
@@ -80,11 +72,33 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
   saved view. Bump it when the automatic layout changes shape: a view saved under an older version
   is laid out afresh once, so a spacing or geometry change is not silently overridden by stale
   positions.
+- `engage/auth.py` is access protection: off by default (embedded/test), `local` (the launcher's
+  one-time `/auth?token=` link sets a signed session cookie), or `network` (a `VULNMAPAI_PASSWORD`
+  login). It also enforces a `Host` allowlist (DNS-rebinding defence) and a same-origin check on every
+  write. With it on, the acting identity comes from the session, not the editable `engage_user` cookie.
+  `network` with no password falls back to `local`. Set it on in packaging, never in tests.
+- `engage/scans.py` is the New-scan flow: `POST /api/scans` creates an engagement and scans several
+ IP/CIDR targets into it through `orchestration/scan_service.py`; hostnames are refused and every bad
+ line is reported with its number. When a scan starts, each single-host target is drawn on the canvas
+ at once as an asset node (`_ensure_target_nodes`, keyed `asset|<canonical>` exactly as the import
+ keys it, so the end-of-scan import reconciles rather than duplicates); the scan job carries those
+ `nodeIds`, and the UI shows a node as "scanning" while a running scan (or discovery) points at it
+ (`scanRunningFor`/`assetScanningFor` in `engage-store.ts`). A CIDR target is not pre-drawn, because
+ its hosts are unknown until the scan finds them. Per-host `engage/discovery.py` still scans a single
+ existing node. Single-user mode is the default (`VULNMAPAI_SINGLE_USER`, capability `singleUser`):
+ the request identity is the administrator and the UI hides role switching.
 - Two workspace operations touch the network, and both are closed vocabularies rather than
- command runners: `engage/discovery.py` (an nmap discovery run) and `engage/execution.py`
+ command runners: `engage/discovery.py` (an nmap discovery run that now ranks Metasploit
+ candidates and looks up advisories through the same `orchestration/scan_service.py` engine the
+ batch scan uses, so a workspace scan and a hand-started one are enriched identically) and
+ `engage/execution.py`
  (one Metasploit module the operator names). Both refuse a hostname for discovery or module
  runs because a name could resolve somewhere unintended. A module run records evidence always,
  and records a finding only when a session actually opens.
+- The chat agent pauses before every **network** tool (`http_request`, `nmap_script`,
+ `nmap_discover`, `msf_run_module`) and returns the proposed action for the operator to approve or
+ reject (`POST .../chat/resume` with `sessionId` and `decision`). The server resumes with exactly
+ that one action; an approval never carries to another call. Read tools still run freely.
 - The inspector's **Chat** tab (`engage/chat.py`, after **Notes**) answers questions about the
  selected node with the configured `LLM_URL` model, and can act through a closed tool catalog
  (`engage/agent_tools.py`, `engage/agent_loop.py`). The model is given **native OpenAI function
@@ -99,12 +113,41 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
 - There is no command or shell route, and none may be added. A request to run an arbitrary
  command or scan an arbitrary target is a product decision to raise, not a route to bolt on.
 - The client source is `ui/`. Rebuild it with `cd ui && npm run build` after any change there.
-  `ui/dist/` is gitignored, so a fresh checkout needs that build before `/engage` will load.
+  `ui/dist/` is gitignored, so a fresh checkout needs that build before `/engage` will load. The
+  Docker image builds it in a Node stage, so a container needs no local build.
+- Packaging: `build/final_image/Dockerfile` is one self-contained build (no pre-published base
+  image, nothing compiled from source): a Node stage builds the client, and the `app` stage starts
+  from `kalilinux/kali-rolling`, apt-installs nmap/metasploit-framework/python3/openvpn and
+  pip-installs the requirements into a venv at `/opt/venv`. It `COPY . .` so adding or renaming a
+  package never breaks the build. A `test` stage (`--target test`) runs the offline suite; `app` is
+  the default stage. `compose.yml` builds that stage (`target: app`, image `vulnmapai:latest`) and
+  publishes `127.0.0.1:1337` with a health check and the `vulnmapai-data` volume; `launch.sh`/
+  `launch.ps1` build the image on first run, then start it and open the access link. All mutable
+  state lives under `VULNMAPAI_DATA_DIR` (`config.DATA_DIR`, default the checkout). `GET /api/health`
+  is exempt from the auth gate so a container health check works. The server runs threaded in one
+  process.
 - `report/engage-db.json` is the workspace database and is not tracked.
+- Credentials come from the environment first: `config.py` loads the checkout's `.env` at startup
+  (explicit `PROJECT_ROOT/.env`, so the working directory does not matter), and `compose.yml` reads
+  the same `.env` (`env_file`, optional) and passes it into the container — the file is never baked
+  into the image. `engage/settings.py` freezes the keys the environment provided at import, so those
+  show as environment-supplied (read-only, no warning) and are never shadowed by the settings file.
+- `report/settings.json` holds endpoints and keys set from the UI (`engage/settings.py`), written
+  owner-only and not tracked. A value already in the real environment wins and is read-only in the
+  UI; a saved secret is never returned by the API. `GET /api/health` reports what works and what a
+  missing dependency disables; required checks (nmap, a writable data directory) gate scanning.
+  A database that cannot be read is renamed to `engage-db.json.corrupt-<time>` and reported in the
+  UI (`storageNotice`), never overwritten.
+- `engage/jobs.py` marks discovery and module jobs left `running` by an earlier process as
+  `interrupted`, on the first request rather than at import, because a command-line scan imports the
+  app too. It never restarts a job: a retry is the operator's action.
 
 ## Safety
 
 - Scan only a target the user named in this conversation.
-- Omit `--authorize-module` and `--authorize-all-modules` unless the user asked to run Metasploit modules. Without either flag the run scans and ranks and launches nothing. `--authorize-all-modules` runs every ranked candidate that is version-confirmed or an auxiliary; it cannot be combined with `--authorize-module`.
-- Do not invent a shell command for VulnMapAI to run. In the interactive loop the tool's model must reply with one of `scan`, `suggest_exploits`, `run_exploit`, `summarize`, or `finish`.
-- Do not write API keys into the repo. `.env` is gitignored.
+- Scanning and ranking never launch a module. A module runs only when an operator names it and
+  confirms it in the UI, and the chat agent pauses for approval before any live action. There is no
+  flag or route that runs modules in bulk.
+- There is no shell or free-form command route, and none may be added. A request to run an arbitrary
+  command or scan an arbitrary target is a product decision to raise, not a route to bolt on.
+- Do not write API keys into the repo. `.env` and `report/settings.json` are gitignored.

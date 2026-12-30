@@ -91,6 +91,13 @@ def _ask(ctx, engagement_id, node_id, question, steps, **kwargs):
     return reply, client
 
 
+def _resume(ctx, engagement_id, node_id, session_id, decision, client, **kwargs):
+    """Approves or rejects the action a paused turn is waiting on."""
+    return chat_service.resume_chat(
+        ctx, _user(ctx, 'usr_operator'), engagement_id, node_id,
+        {'sessionId': session_id, 'decision': decision}, client=client, **kwargs)
+
+
 # ---------------------------------------------------------------- the catalog itself
 
 
@@ -306,14 +313,24 @@ def test_discovery_is_started_through_the_injected_starter(store):
         started.append(body)
         return {'id': 'dsc_test', 'status': 'running', 'identifier': '192.0.2.10'}
 
-    reply, _ = _ask(ctx, engagement_id, asset_id, 'Scan this host', [
+    injectables = AgentInjectables(discovery_starter=starter)
+    reply, client = _ask(ctx, engagement_id, asset_id, 'Scan this host', [
         ('tool', 'nmap_discover', {'nodeId': asset_id, 'topPorts': 50}),
         ('answer', 'Discovery started.'),
-    ], injectables=AgentInjectables(discovery_starter=starter))
+    ], injectables=injectables)
 
+    # A network action pauses for approval and does not run on the model's say-so.
+    assert reply['status'] == 'pending'
+    assert reply['pending']['tool'] == 'nmap_discover'
+    assert 'nmap discovery' in reply['pending']['summary'].lower()
+    assert started == [], 'nothing ran before the operator approved'
+
+    resumed = _resume(ctx, engagement_id, asset_id, reply['sessionId'], 'approve', client,
+                      injectables=injectables)
     assert started and started[0]['topPorts'] == 50
     assert started[0]['operationId'] == 'nmap-service-discovery'
-    assert reply['trace'][0]['summary'].startswith('job dsc_test')
+    assert resumed['status'] == 'answer'
+    assert resumed['trace'][0]['summary'].startswith('job dsc_test')
 
 
 def test_a_module_run_is_started_through_the_injected_starter(store):
@@ -326,14 +343,31 @@ def test_a_module_run_is_started_through_the_injected_starter(store):
         return {'id': 'mrun_test', 'status': 'running',
                 'modulePath': body['modulePath']}
 
-    reply, _ = _ask(ctx, engagement_id, service_id, 'Try the module', [
+    injectables = AgentInjectables(module_starter=starter)
+    reply, client = _ask(ctx, engagement_id, service_id, 'Try the module', [
         ('tool', 'msf_run_module', {'nodeId': service_id,
                                     'modulePath': 'exploit/multi/http/example'}),
         ('answer', 'The module run started.'),
-    ], injectables=AgentInjectables(module_starter=starter))
+    ], injectables=injectables)
+    assert reply['status'] == 'pending' and reply['pending']['tool'] == 'msf_run_module'
+    assert started == []
 
+    # Rejecting runs nothing and still lets the model answer.
+    rejected = _resume(ctx, engagement_id, service_id, reply['sessionId'], 'reject', client,
+                       injectables=injectables)
+    assert started == [], 'a rejected action never reaches Metasploit'
+    assert rejected['status'] == 'answer'
+
+    # A fresh turn, approved this time, actually starts the run.
+    reply2, client2 = _ask(ctx, engagement_id, service_id, 'Try the module', [
+        ('tool', 'msf_run_module', {'nodeId': service_id,
+                                    'modulePath': 'exploit/multi/http/example'}),
+        ('answer', 'The module run started.'),
+    ], injectables=injectables)
+    resumed = _resume(ctx, engagement_id, service_id, reply2['sessionId'], 'approve', client2,
+                      injectables=injectables)
     assert started and started[0]['modulePath'] == 'exploit/multi/http/example'
-    assert reply['trace'][0]['summary'].startswith('job mrun_test')
+    assert resumed['trace'][0]['summary'].startswith('job mrun_test')
 
 
 # ---------------------------------------------------------------- read tools

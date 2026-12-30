@@ -11,12 +11,14 @@ A scan is started from the command line.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 from pathlib import Path
 
-from flask import Blueprint, Response, jsonify, request, send_from_directory
+from flask import Blueprint, Response, jsonify, redirect, request, send_from_directory
 
+from engage import auth as auth_module
 from engage import chat as chat_service
 from engage import discovery as discovery_service
 from engage import evidence as evidence_service
@@ -24,10 +26,13 @@ from engage import execution as execution_service
 from engage import findings as findings_service
 from engage import graph as graph_service
 from engage import ingest as ingest_service
+from engage import jobs as jobs_service
+from engage import settings as settings_service
 from engage import modules as modules_service
 from engage import reports as reports_service
+from engage import scans as scans_service
 from engage.core import (
-    ApiError, Context, get_user, invalid, not_found, now_iso, permissions_of,
+    ApiError, Context, can, forbidden, get_user, invalid, not_found, now_iso, permissions_of,
 )
 from engage.importers.builtin import IMPORTERS, importer_info
 from engage.run_adapter import fixture_document, records_for_run, run_summaries
@@ -52,10 +57,41 @@ class EngageState:
         # first save would overwrite every engagement already recorded.
         if not self.ctx.load() and data_file:
             print('[engage] starting with an empty workspace: no database at {}'.format(data_file))
+        # Settings live beside the workspace database. Load them before the first request so a key
+        # saved in the UI is visible to the scan engine, which reads the environment.
+        self.settings_file = (Path(data_file).parent / 'settings.json') if data_file else None
+        settings_service.load_settings(self.settings_file)
+        # Single-user is the default: one local administrator, no role switching, no seeded names.
+        # A team deployment sets VULNMAPAI_SINGLE_USER=0 to bring the roles back.
+        self.single_user = (os.getenv('VULNMAPAI_SINGLE_USER') or '1').strip() != '0'
+        self.default_user_id = 'usr_admin' if self.single_user else None
+        from config import SERVER_PORT, server_host
+        self.auth = auth_module.Auth(host=server_host(), port=SERVER_PORT,
+                                     single_user=self.single_user)
+        if self.auth.mode != 'off':
+            print('[engage] access protection: {} mode. Open: {}'.format(
+                self.auth.mode, self.auth.access_url()))
         self.theme_script_hash = self._theme_hash()
         self.csp = CSP_TEMPLATE.format(
             inline=" 'sha256-{}'".format(self.theme_script_hash) if self.theme_script_hash else '')
         self._seed_lock = threading.Lock()
+        self._recovery_lock = threading.Lock()
+        self._recovered = False
+
+    def recover_jobs_once(self):
+        """
+        Marks jobs from an earlier process as interrupted, before the first request is handled.
+
+        This waits for a request instead of running at import: a command-line scan imports the
+        application too, and must not mark the jobs of a server that is still running. Only the
+        process that owns the port receives requests.
+        """
+        if self._recovered:
+            return
+        with self._recovery_lock:
+            if not self._recovered:
+                jobs_service.recover_interrupted_jobs(self.ctx, self.report_root)
+                self._recovered = True
 
     def _theme_hash(self):
         """Returns the base64 sha256 of the page's inline theme script, or None.
@@ -106,7 +142,11 @@ def _json_body():
 
 def _current_user(state):
     """
-    Resolves the acting identity from the request cookie.
+    Resolves the acting identity.
+
+    With access protection on, the identity comes from the signed session, not from an editable
+    cookie, and single-user mode is always the administrator. With it off, the legacy cookie (used
+    by the team-mode role switcher) applies, falling back to the configured default.
 
     Args:
         state (EngageState): The store.
@@ -114,7 +154,36 @@ def _current_user(state):
     Returns:
         dict: The user record.
     """
-    return get_user(state.ctx, request.cookies.get('engage_user'))
+    if state.auth.mode != 'off':
+        uid = state.auth.verify(request.cookies.get(auth_module.SESSION_COOKIE))
+        if state.single_user or not uid:
+            uid = 'usr_admin'
+        return get_user(state.ctx, uid)
+    return get_user(state.ctx, request.cookies.get('engage_user') or state.default_user_id)
+
+
+def _challenge_html(state):
+    """A tiny, asset-free page shown to an unauthenticated browser."""
+    if state.auth.mode == 'network':
+        return (
+            '<!doctype html><meta charset=utf-8><title>VulnMapAI — sign in</title>'
+            '<body style="font:16px system-ui;max-width:360px;margin:12vh auto;padding:0 16px">'
+            '<h1 style="font-size:20px">VulnMapAI</h1>'
+            '<p>Enter the access password.</p>'
+            '<form id=f><input id=p type=password autofocus style="width:100%;padding:8px;font-size:16px">'
+            '<button style="margin-top:10px;padding:8px 14px">Sign in</button>'
+            '<p id=e style="color:#b00"></p></form>'
+            '<script>f.onsubmit=async e=>{e.preventDefault();'
+            'let r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},'
+            'body:JSON.stringify({password:p.value})});'
+            'if(r.ok){location.href="/engage"}else{document.getElementById("e").textContent="Incorrect password."}};'
+            '</script>')
+    return (
+        '<!doctype html><meta charset=utf-8><title>VulnMapAI</title>'
+        '<body style="font:16px system-ui;max-width:420px;margin:12vh auto;padding:0 16px">'
+        '<h1 style="font-size:20px">VulnMapAI</h1>'
+        '<p>This workspace is open only from the link the launcher provides on this machine. '
+        'Start VulnMapAI from its launcher, or re-open the access link it printed.</p>')
 
 
 def _session_payload(state, user):
@@ -151,6 +220,29 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     ENGAGE_STATE = EngageState(ui_root, data_file, latency_ms=latency_ms, report_root=report_root)
     state = ENGAGE_STATE
     blueprint = Blueprint('engage', __name__)
+
+    def _security():
+        # Host allowlist defeats DNS rebinding; checked only when access protection is on, so the
+        # test client and an embedded deployment are unaffected.
+        if state.auth.mode != 'off' and not state.auth.host_allowed(request.host):
+            return Response('Unrecognized host.', status=400, mimetype='text/plain')
+        # A state-changing request must be same-origin when the browser declares an Origin.
+        if not state.auth.origin_ok(request.method, request.headers.get('Origin'), request.host):
+            return jsonify({'error': {'code': 'forbidden',
+                                      'message': 'Cross-origin request refused.'}}), 403
+        if state.auth.mode == 'off':
+            return None
+        if request.path in ('/auth', '/api/login', '/api/health'):
+            return None
+        if state.auth.verify(request.cookies.get(auth_module.SESSION_COOKIE)):
+            return None
+        if request.path.startswith('/api/'):
+            return jsonify({'error': {'code': 'unauthorized',
+                                      'message': 'Sign in to use the workspace.'}}), 401
+        return Response(_challenge_html(state), status=401, mimetype='text/html')
+
+    blueprint.before_request(_security)
+    blueprint.before_request(state.recover_jobs_once)
 
     # ---------------------------------------------------------------- error handling
 
@@ -209,6 +301,35 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
         response.set_cookie('engage_user', user['id'], httponly=True, samesite='Strict', path='/')
         return response
 
+    def _set_session(response, user_id):
+        response.set_cookie(auth_module.SESSION_COOKIE, state.auth.issue(user_id),
+                            httponly=True, samesite='Strict', path='/',
+                            max_age=auth_module.SESSION_MAX_AGE)
+
+    @blueprint.route('/auth')
+    def auth_token():
+        if state.auth.mode == 'local' and state.auth.check_token(request.args.get('token', '')):
+            response = redirect('/engage')
+            _set_session(response, 'usr_admin')
+            return response
+        return Response(_challenge_html(state), status=401, mimetype='text/html')
+
+    @blueprint.route('/api/login', methods=['POST'])
+    @guard
+    def login():
+        if state.auth.mode == 'network' and state.auth.check_password(_json_body().get('password', '')):
+            response = ok({'ok': True})
+            _set_session(response, 'usr_admin')
+            return response
+        raise forbidden('Incorrect password.')
+
+    @blueprint.route('/api/logout', methods=['POST'])
+    @guard
+    def logout():
+        response = ok({'ok': True})
+        response.delete_cookie(auth_module.SESSION_COOKIE, path='/')
+        return response
+
     @blueprint.route('/api/capabilities', methods=['GET'])
     @guard
     def capabilities():
@@ -218,11 +339,49 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
             'maxArtifactBytes': evidence_service.MAX_ARTIFACT_BYTES,
             'mock': False,
             'scanRuns': True,
+            # Empty unless the saved workspace could not be read when the server started.
+            'storageNotice': state.ctx.storage_notice,
+            # When true, the client hides role switching and the seeded identities.
+            'singleUser': state.single_user,
+            # off | local | network: the client shows Sign out only when a session exists.
+            'authMode': state.auth.mode,
         }
         payload.update(discovery_service.discovery_capabilities())
         payload.update(execution_service.execution_capabilities())
         payload.update(chat_service.chat_capabilities())
         return ok(payload)
+
+    # ---------------------------------------------------------------- settings and health
+
+    def _require_admin(what):
+        user = _current_user(state)
+        if not can(user, 'engagement.create'):
+            raise forbidden('Your role is not permitted to {}.'.format(what),
+                            {'permission': 'engagement.create'})
+        return user
+
+    @blueprint.route('/api/health', methods=['GET'])
+    @guard
+    def health():
+        return ok(settings_service.health(state.report_root))
+
+    @blueprint.route('/api/settings', methods=['GET'])
+    @guard
+    def get_settings():
+        _require_admin('view settings')
+        return ok(settings_service.public_settings(state.settings_file))
+
+    @blueprint.route('/api/settings', methods=['PUT'])
+    @guard
+    def put_settings():
+        _require_admin('change settings')
+        return ok(settings_service.update_settings(state.settings_file, _json_body()))
+
+    @blueprint.route('/api/settings/test-llm', methods=['POST'])
+    @guard
+    def test_llm():
+        _require_admin('test the AI endpoint')
+        return ok(settings_service.test_llm())
 
     @blueprint.route('/api/importers', methods=['GET'])
     @guard
@@ -238,6 +397,19 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     @guard
     def templates():
         return ok(list(reports_service.TEMPLATES))
+
+    @blueprint.route('/api/scan-runs/compare', methods=['GET'])
+    @guard
+    def compare_scan_runs():
+        from orchestration.compare import compare_runs
+        left = request.args.get('left')
+        right = request.args.get('right')
+        if not left or not right or left == right:
+            raise invalid('Choose two different runs to compare.')
+        try:
+            return ok(compare_runs(state.report_root, left, right))
+        except (FileNotFoundError, ValueError):
+            raise not_found()
 
     @blueprint.route('/api/scan-runs', methods=['GET'])
     @guard
@@ -445,6 +617,12 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
         return ok(chat_service.ask_about_node(state.ctx, _current_user(state), engagement_id,
                                               node_id, _json_body()))
 
+    @blueprint.route('/api/engagements/<engagement_id>/nodes/<node_id>/chat/resume', methods=['POST'])
+    @guard
+    def node_chat_resume(engagement_id, node_id):
+        return ok(chat_service.resume_chat(state.ctx, _current_user(state), engagement_id,
+                                           node_id, _json_body()))
+
     # ---------------------------------------------------------------- discovery
 
     @blueprint.route('/api/engagements/<engagement_id>/discoveries', methods=['GET'])
@@ -463,6 +641,40 @@ def create_engage_blueprint(ui_root, data_file, report_root=None, latency_ms=0):
     def read_discovery(engagement_id, job_id):
         return ok(discovery_service.read_discovery(state.ctx, _current_user(state), engagement_id,
                                                    job_id))
+
+    @blueprint.route('/api/engagements/<engagement_id>/discoveries/<job_id>/cancel', methods=['POST'])
+    @guard
+    def cancel_discovery(engagement_id, job_id):
+        return ok(discovery_service.cancel_discovery(state.ctx, _current_user(state), engagement_id,
+                                                     job_id))
+
+    # ---------------------------------------------------------------- scans (New scan)
+
+    @blueprint.route('/api/scans', methods=['POST'])
+    @guard
+    def create_and_scan():
+        return ok(scans_service.create_and_scan(state.ctx, _current_user(state), _json_body()), 201)
+
+    @blueprint.route('/api/engagements/<engagement_id>/scans', methods=['GET'])
+    @guard
+    def list_scans(engagement_id):
+        return ok(scans_service.list_scans(state.ctx, _current_user(state), engagement_id))
+
+    @blueprint.route('/api/engagements/<engagement_id>/scans', methods=['POST'])
+    @guard
+    def start_scan(engagement_id):
+        return ok(scans_service.start_scan(state.ctx, _current_user(state), engagement_id,
+                                           _json_body()), 201)
+
+    @blueprint.route('/api/engagements/<engagement_id>/scans/<job_id>', methods=['GET'])
+    @guard
+    def read_scan(engagement_id, job_id):
+        return ok(scans_service.read_scan(state.ctx, _current_user(state), engagement_id, job_id))
+
+    @blueprint.route('/api/engagements/<engagement_id>/scans/<job_id>/cancel', methods=['POST'])
+    @guard
+    def cancel_scan(engagement_id, job_id):
+        return ok(scans_service.cancel_scan(state.ctx, _current_user(state), engagement_id, job_id))
 
     # ---------------------------------------------------------------- module runs
 

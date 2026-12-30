@@ -1,6 +1,6 @@
 import pytest
 
-from attack.scope import ScopeError, TargetScope, normalize_host, parse_scope
+from recon.scope import ScopeError, TargetScope, normalize_host, parse_scope
 
 
 def test_parse_accepts_cidr_and_single_addresses():

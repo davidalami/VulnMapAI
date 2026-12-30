@@ -51,19 +51,25 @@ class LLMClient:
                  api_url: Optional[str] = None,
                  model: Optional[str] = None,
                  request_timeout: Optional[int] = None,
-                 interactive: bool = True):
+                 interactive: bool = True,
+                 optional: bool = False):
         self.logger = Logger(__name__).get_logger()
 
-        self.api_url, self.api_key = self._resolve_credentials(api_url, api_key, interactive)
+        self.api_url, self.api_key = self._resolve_credentials(api_url, api_key, interactive, optional)
+        # True when an endpoint and key are available, so a caller can skip model work entirely
+        # rather than issue a request that is certain to fail.
+        self.configured = bool(self.api_url and self.api_key)
         self.model = model or os.getenv('LLM_MODEL', DEFAULT_LLM_MODEL)
         self.request_timeout = request_timeout or self.DEFAULT_REQUEST_TIMEOUT
+        # Prompt/completion tokens summed across this client's requests, for cost reporting.
+        self.usage = {'prompt_tokens': 0, 'completion_tokens': 0}
         self.headers = {
             'Authorization': f'Bearer {self.api_key}',
             'Content-Type': 'application/json',
         }
 
     def _resolve_credentials(self, api_url: Optional[str], api_key: Optional[str],
-                             interactive: bool) -> tuple:
+                             interactive: bool, optional: bool = False) -> tuple:
         """
         Resolves the endpoint and key from arguments or the environment.
 
@@ -80,6 +86,11 @@ class LLMClient:
         """
         api_url = api_url or os.getenv('LLM_URL')
         api_key = api_key or os.getenv('LLM_KEY')
+
+        if optional and not (api_url and api_key):
+            # The caller can run without the model (advisory lookup and ranking need no key), so a
+            # missing endpoint is reported through `configured`, not raised.
+            return api_url, api_key
 
         if not interactive and not (api_url and api_key):
             missing = [name for name, value in (('LLM_URL', api_url), ('LLM_KEY', api_key)) if not value]
@@ -146,16 +157,27 @@ class LLMClient:
                     timeout=self.request_timeout,
                 )
                 response.raise_for_status()
-                return response.json()["choices"][0]["message"]
+                return response.json()
 
         try:
-            message = asyncio.run(_request_completion())
+            body = asyncio.run(_request_completion())
+            self._record_usage(body.get('usage') if isinstance(body, dict) else None)
+            message = body["choices"][0]["message"]
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
             # ValueError covers a non-JSON body; dict/list access errors cover a malformed reply.
             raise LLMRequestError(str(error)) from error
         if not isinstance(message, dict):
             raise LLMRequestError('The reply did not contain a message object.')
         return message
+
+    def _record_usage(self, usage):
+        """Adds one response's reported token counts to this client's running total."""
+        if not isinstance(usage, dict):
+            return
+        for key in ('prompt_tokens', 'completion_tokens'):
+            value = usage.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                self.usage[key] += value
 
 
 class Advisor(LLMClient):
@@ -172,9 +194,10 @@ class Advisor(LLMClient):
                  model=None,
                  request_timeout=None,
                  interactive=True,
-                 finding=None):
+                 finding=None,
+                 optional=True):
         super().__init__(api_key=api_key, api_url=api_url, model=model,
-                         request_timeout=request_timeout, interactive=interactive)
+                         request_timeout=request_timeout, interactive=interactive, optional=optional)
 
         self.full_discovery_result = discovery_result
         self.discovery_result = " ".join(discovery_result.split()[:2000])
@@ -251,7 +274,7 @@ class Advisor(LLMClient):
         ]
         return self._query_api(messages)
 
-    def prepare_report(self) -> Dict:
+    def prepare_report(self, enable_prose: bool = True) -> Dict:
         """
         Builds the report payload: a finding, model prose, and the advisories retrieved for it.
 
@@ -263,13 +286,21 @@ class Advisor(LLMClient):
         and the finding refers to them by id, so two services on one host that matched the same
         advisory do not each carry a copy of it.
 
+        The advisory lookup and the ranked candidates need no language model. Prose is written only
+        when one is configured and `enable_prose` is set; otherwise its sections are left empty and
+        the structured report still stands on its own.
+
+        Args:
+            enable_prose (bool): Write the model prose sections. Ignored when no model is configured.
+
         Returns:
             dict: The report payload.
         """
         lookup = lookup_advisories(self.full_discovery_result)
         evidence_block = format_evidence(lookup.records)
-        discoveries = self.summarize_discoveries(evidence_block)
-        advise = self.advise_attack(evidence_block)
+        write_prose = enable_prose and self.configured
+        discoveries = self.summarize_discoveries(evidence_block) if write_prose else ''
+        advise = self.advise_attack(evidence_block) if write_prose else ''
 
         self.logger.info(AdvisorConstants.HTML_REPORT)
 

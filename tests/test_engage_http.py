@@ -889,3 +889,14 @@ def test_an_unconfigured_chat_reports_that_it_is_off(client, monkeypatch):
                            json={'question': 'hi'})
     assert response.status_code == 503
     assert 'not configured' in response.get_json()['error']['message']
+
+
+def test_chat_resume_route_refuses_an_unknown_session(client):
+    """The approve/reject route is registered and rejects a session it never issued."""
+    _as(client, 'usr_operator')
+    engagement_id = _engagement(client)
+    client.post('/api/engagements/{}/assets'.format(engagement_id), json={'identifiers': ['192.0.2.10']})
+    node_id = _nodes(client, engagement_id)[0]['id']
+    path = '/api/engagements/{}/nodes/{}/chat/resume'.format(engagement_id, node_id)
+    assert client.post(path, json={'sessionId': 'chat_missing', 'decision': 'approve'}).status_code == 404
+    assert client.post(path, json={'sessionId': 'x', 'decision': 'maybe'}).status_code == 422

@@ -1,6 +1,6 @@
 from constants import CoverageConstants, DecisionRankConstants, RetrievalConstants
 from orchestration.coverage import lookup_outcome, requested_hosts, scan_summary
-from attack.scope import TargetScope
+from recon.scope import TargetScope
 
 
 def test_lookup_outcome_separates_a_skip_from_a_lookup_that_ran():

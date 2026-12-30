@@ -3,8 +3,8 @@
 
 import { create } from "zustand";
 import type { EngageEvent, Engagement, GraphNode, GraphReadModel, ImportJob, ReportRecord } from "../../shared/contracts.ts";
-import { api, ApiFailure, type DiscoveryJob } from "../api.ts";
-import { writeEngagePrefs } from "../app-store.ts";
+import { api, ApiFailure, type DiscoveryJob, type ScanJob } from "../api.ts";
+import { useApp, writeEngagePrefs } from "../app-store.ts";
 import { DEFAULT_FILTERS, type Filters } from "./graph-model.ts";
 import { useGraphView } from "./graph-view-store.ts";
 
@@ -44,6 +44,7 @@ interface EngageStore {
   contextMenu: { x: number; y: number; nodeId: string | null } | null;
   imports: ImportJob[];
   discoveries: DiscoveryJob[];
+  scans: ScanJob[];
   reports: ReportRecord[];
   connection: Connection;
   /** Bumped whenever evidence or finding detail may have changed without a graph revision. */
@@ -69,6 +70,7 @@ interface EngageStore {
   focusNodes: (ids: string[]) => void;
   upsertImport: (job: ImportJob) => void;
   upsertDiscovery: (job: DiscoveryJob) => void;
+  upsertScan: (job: ScanJob) => void;
   upsertReport: (report: ReportRecord) => void;
 }
 
@@ -109,11 +111,18 @@ export const useEngage = create<EngageStore>((set, get) => {
         if (!s.graph || event.revision > s.graph.revision) scheduleRefresh();
         break;
       case "import.status": {
-        const payload = event.payload as { import?: ImportJob; discovery?: DiscoveryJob };
+        const payload = event.payload as { import?: ImportJob; discovery?: DiscoveryJob; scan?: ScanJob };
         if (payload.import) get().upsertImport(payload.import);
         if (payload.discovery) {
           get().upsertDiscovery(payload.discovery);
           if (payload.discovery.status === "complete") scheduleRefresh();
+        }
+        if (payload.scan) {
+          get().upsertScan(payload.scan);
+          if (payload.scan.status === "complete") scheduleRefresh();
+          // A finished scan writes a run directory; refresh the shared catalog so Compare can see it
+          // without a page reload (it is otherwise loaded only at boot).
+          if (payload.scan.status !== "running") void useApp.getState().refreshScanRuns();
         }
         break;
       }
@@ -156,7 +165,7 @@ export const useEngage = create<EngageStore>((set, get) => {
     engagementId: null, engagement: null, status: "idle", error: null, graph: null, refreshError: null,
     selection: [], inspectorTab: "overview", inspectorOpen: true, viewMode: "graph", panel: null, selectMode: false,
     search: "", filters: DEFAULT_FILTERS, minimap: false, dialog: null, contextMenu: null,
-    imports: [], discoveries: [], reports: [], connection: "connecting", detailEpoch: 0, focusRequest: null,
+    imports: [], discoveries: [], scans: [], reports: [], connection: "connecting", detailEpoch: 0, focusRequest: null,
 
     open: async (engagementId) => {
       closeStream();
@@ -165,7 +174,7 @@ export const useEngage = create<EngageStore>((set, get) => {
       set({
         engagementId, engagement: null, status: "loading", error: null, graph: null, refreshError: null, selection: [],
         inspectorTab: "overview", search: "", filters: DEFAULT_FILTERS, dialog: null, contextMenu: null,
-        imports: [], discoveries: [], reports: [],
+        imports: [], discoveries: [], scans: [], reports: [],
         panel: null, connection: "connecting",
       });
       try {
@@ -179,11 +188,11 @@ export const useEngage = create<EngageStore>((set, get) => {
           connect(engagementId);
           return;
         }
-        const [graph, imports, discoveries, reports] = await Promise.all([
-          api.graph(engagementId), api.imports(engagementId), api.discoveries(engagementId), api.reports(engagementId),
+        const [graph, imports, discoveries, scans, reports] = await Promise.all([
+          api.graph(engagementId), api.imports(engagementId), api.discoveries(engagementId), api.scans(engagementId), api.reports(engagementId),
         ]);
         if (get().engagementId !== engagementId) return;
-        set({ engagement, graph, imports, discoveries, reports, status: "ready" });
+        set({ engagement, graph, imports, discoveries, scans, reports, status: "ready" });
         const view = useGraphView.getState();
         void view.reconcile(graph);
         void view.load(engagementId);
@@ -228,8 +237,8 @@ export const useEngage = create<EngageStore>((set, get) => {
         const reports = await api.reports(engagementId);
         if (get().engagementId !== engagementId) return;
         if (get().status === "reports-only") { set({ reports }); return; }
-        const [imports, discoveries] = await Promise.all([api.imports(engagementId), api.discoveries(engagementId)]);
-        if (get().engagementId === engagementId) set({ imports, discoveries, reports });
+        const [imports, discoveries, scans] = await Promise.all([api.imports(engagementId), api.discoveries(engagementId), api.scans(engagementId)]);
+        if (get().engagementId === engagementId) set({ imports, discoveries, scans, reports });
       } catch { /* the lists refresh again on the next event */ }
     },
 
@@ -269,6 +278,10 @@ export const useEngage = create<EngageStore>((set, get) => {
           : [job, ...s.discoveries],
       };
     }),
+    upsertScan: (job) => set((s) => {
+      const current = s.scans.find((d) => d.id === job.id);
+      return { scans: current ? s.scans.map((d) => (d.id === job.id ? job : d)) : [job, ...s.scans] };
+    }),
     upsertReport: (report) => set((s) => {
       const current = s.reports.find((r) => r.id === report.id);
       if (current && (report.revision < current.revision || !newer(report, current))) return s;
@@ -279,6 +292,20 @@ export const useEngage = create<EngageStore>((set, get) => {
 
 export function discoveryRunningFor(nodeId: string | null | undefined, discoveries: DiscoveryJob[]): boolean {
   return !!nodeId && discoveries.some((d) => d.nodeId === nodeId && d.status === "running");
+}
+
+/** True while a New-scan job that covers this asset node is still running. */
+export function scanRunningFor(nodeId: string | null | undefined, scans: ScanJob[]): boolean {
+  return !!nodeId && scans.some((s) => s.status === "running" && (s.nodeIds ?? []).includes(nodeId));
+}
+
+/** An asset node counts as scanning while either a discovery or a New-scan job is working on it. */
+export function assetScanningFor(
+  nodeId: string | null | undefined,
+  discoveries: DiscoveryJob[],
+  scans: ScanJob[],
+): boolean {
+  return discoveryRunningFor(nodeId, discoveries) || scanRunningFor(nodeId, scans);
 }
 
 export function nodeById(graph: GraphReadModel | null, id: string | null | undefined): GraphNode | null {

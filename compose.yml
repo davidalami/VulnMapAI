@@ -1,0 +1,55 @@
+# VulnMapAI — one command to a browser-only scanner.
+#
+#   docker compose up -d --build    # build the image from this checkout, then start it
+#   ./launch.sh                     # build if needed, start, and open the access link
+#
+# The image is built locally from build/final_image/Dockerfile; there is nothing to pull.
+# The port is published on 127.0.0.1 only, and access protection is on (local token mode): the
+# server prints an "Open: http://127.0.0.1:1337/auth?token=…" line that grants a session. All
+# mutable state lives on the named volume, never in the image.
+
+services:
+  vulnmapai:
+    image: vulnmapai:latest
+    build:
+      context: .
+      dockerfile: build/final_image/Dockerfile
+      target: app
+    ports:
+      - "127.0.0.1:1337:1337"
+    volumes:
+      - vulnmapai-data:/data
+    # Pass the checkout's own .env (LLM_URL/LLM_KEY and the rest) into the container so credentials
+    # configured there populate the app and the UI shows no "not configured" warning. The file is
+    # never baked into the image (.dockerignore excludes it); it is read at `up` time. Optional, so
+    # the default launch still works with no .env. You can also set these in the Settings dialog.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      VULNMAPAI_AUTH: "local"
+      VULNMAPAI_SINGLE_USER: "1"
+    # Needed only to run a VPN (HackTheBox/TryHackMe) from inside the container; harmless otherwise.
+    cap_add: ["NET_ADMIN", "SYS_MODULE"]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:1337/api/health', timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 6s
+      retries: 5
+      start_period: 40s
+
+  # Optional practice target on an internal network, started only with `--profile demo`.
+  # Find its address with `docker compose exec demo hostname -i`, then scan that IP.
+  demo:
+    image: vulnerables/web-dvwa
+    profiles: ["demo"]
+    networks: ["lab"]
+    restart: unless-stopped
+
+networks:
+  lab:
+
+volumes:
+  vulnmapai-data:
