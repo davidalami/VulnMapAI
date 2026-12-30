@@ -48,3 +48,15 @@ def test_refine_identity_clips_overlong_fields():
     reply = '{"service": "http", "product": "%s", "confidence": "low", "reason": "r"}' % ('x' * 400)
     refined = refine_identity(_identity(), 'evidence', lambda messages: reply)
     assert len(refined['product']) == 120
+
+
+def test_high_signal_scripts_survive_the_clip_ahead_of_verbose_ones():
+    # A huge low-signal script runs first; the identifying title/headers must still be included.
+    result = {'script': {
+        'http-sitemap-generator': 'x' * 50000,
+        'http-title': 'Cube Case Gitea',
+        'http-headers': 'Set-Cookie: i_like_gitea=abc; Path=/; HttpOnly',
+    }}
+    evidence = gather_evidence(result)
+    assert 'Cube Case Gitea' in evidence
+    assert 'i_like_gitea' in evidence

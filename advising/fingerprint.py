@@ -25,12 +25,25 @@ from advising.llm import load_prompts
 
 # Banners and script output can be large (nmap stores whole HTTP bodies); send the model enough to
 # identify the product without paying for pages of markup.
-MAX_EVIDENCE = 6000
+MAX_EVIDENCE = 8000
+# No single script may use more than this, so one verbose check (a sitemap, a full body) cannot push
+# the identifying markers past the overall clip.
+MAX_PER_SCRIPT = 1500
+# Scripts whose output names the product most directly, pulled to the front so they survive the clip
+# even when a verbose, low-signal script ran first.
+_PRIORITY = (
+    'http-title', 'http-server-header', 'http-headers', 'http-html-title', 'fingerprint-strings',
+    'http-generator', 'http-favicon', 'http-robots.txt', 'http-git', 'http-auth', 'banner',
+)
 
 
 def gather_evidence(result: Dict[str, Any]) -> str:
     """
     Collects the probe fingerprint and NSE/script output for one discovery into one block.
+
+    High-signal scripts (page title, headers, server banner, service fingerprint) are placed first
+    and each script is clipped, so the markers that name a product survive the overall length cap
+    even when a verbose, low-signal script ran first.
 
     Args:
         result (dict): One nmap service result.
@@ -41,16 +54,19 @@ def gather_evidence(result: Dict[str, Any]) -> str:
     parts = []
     fingerprint = result.get('servicefp')
     if fingerprint:
-        parts.append(str(fingerprint))
+        parts.append(str(fingerprint)[:MAX_PER_SCRIPT])
     script = result.get('script')
     if isinstance(script, dict):
-        for key, value in script.items():
-            text = str(value).strip()
+        def rank(key):
+            name = str(key).lower()
+            return _PRIORITY.index(name) if name in _PRIORITY else len(_PRIORITY)
+        for key in sorted(script, key=lambda k: (rank(k), str(k))):
+            text = str(script[key]).strip()[:MAX_PER_SCRIPT]
             if not text:
                 continue
             parts.append(text if key == 'output' else '{}: {}'.format(key, text))
     elif script:
-        parts.append(str(script))
+        parts.append(str(script)[:MAX_PER_SCRIPT])
     return '\n'.join(parts).strip()[:MAX_EVIDENCE]
 
 
