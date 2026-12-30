@@ -153,7 +153,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
             ["Observed", scan.coverage.observedAt ? formatDateTime(scan.coverage.observedAt) : null],
           ]} />
           {scan.coverage.summary ? <p className="kit-small kit-secondary kit-break">{scan.coverage.summary}</p> : null}
-          <p className="kit-small kit-muted">Coverage records what was probed and what answered. A port that did not answer is unknown, not closed for assessment purposes.</p>
         </Section>
       ) : null}
 
@@ -191,7 +190,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
               <Icon name="info" /><span className="kit-break">{note.note}</span>
             </div>
           ) : null)}
-          <p className="kit-small kit-muted">A match is version correlation. It is not proof that this asset is affected.</p>
         </Section>
       ) : null}
 
@@ -209,7 +207,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
               </li>
             ))}
           </ul>
-          <p className="kit-small kit-muted">Each is a finding in its own right, kept under this node because it was matched to this product. Opening one shows its review, remediation and evidence.</p>
         </Section>
       ) : null}
 
@@ -224,7 +221,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
               </ScanCard>
             ))}
           </ul>
-          <p className="kit-small kit-muted">A high rank does not authorize execution. Running one is a separate, operator-initiated action.</p>
         </Section>
       ) : null}
 
@@ -237,7 +233,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
               </li>
             ))}
           </ul>
-          <p className="kit-small kit-muted">Raw nmap script output, shown as inert text and never rendered as markup.</p>
         </Section>
       ) : null}
 
@@ -248,7 +243,6 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
       {scan.nextStep ? (
         <Section title="Suggested next step">
           <div className="kit-md kit-break"><Markdown remarkPlugins={[remarkGfm]}>{scan.nextStep}</Markdown></div>
-          <p className="kit-small kit-muted">A suggestion derived from the record above. It is not a finding and nothing was run to produce it.</p>
         </Section>
       ) : null}
     </>
@@ -270,7 +264,6 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
       {e.kind === "finding" ? (
         <Section title="Validation rationale">
           <Text value={e.validationRationale} />
-          {e.validation !== "confirmed" ? <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Severity describes potential impact. It does not mean the weakness has been confirmed on this asset.</p> : null}
         </Section>
       ) : null}
       {e.kind === "remediation" ? <Section title="Recommendation"><Text value={e.recommendation} /></Section> : null}
@@ -278,7 +271,7 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
         <Section title="Scope association">
           {detail.scope.entry
             ? <p>In scope — matches permitted-asset entry {mono(detail.scope.entry)}.</p>
-            : <p className="kit-muted">Not listed under a permitted-asset entry yet. Adding the target or running approved discovery records it here.</p>}
+            : <p className="kit-muted">Not in a permitted-asset entry yet.</p>}
           <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Permitted assets: {detail.scope.permitted.join(", ")}</p>
         </Section>
       ) : null}
@@ -334,7 +327,6 @@ function DetailsTab({ detail }: { detail: NodeDetail }) {
               ["KEV", e.kev ? `${e.kev.listed ? "Listed" : "Not listed"} as of ${e.kev.date} — ${e.kev.source}` : <span className="kit-muted">Unknown</span>],
               ["Exposure", titleCase(e.exposure)], ["Asset importance", titleCase(e.assetImportance)], ["Origin", titleCase(e.origin)],
             ]} />
-            <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Advisory metadata is attributed information. It is not proof that this asset is affected.</p>
           </Section>
           <Section title="Limitations"><Text value={e.limitations} /></Section>
           {e.dispositionDetail ? (
@@ -346,7 +338,6 @@ function DetailsTab({ detail }: { detail: NodeDetail }) {
       {e.kind === "observation" ? (
         <Section title="Recorded value">
           <Rows rows={Object.entries(e.value).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : v === null ? null : mono(String(v))])} />
-          <p className="kit-small kit-muted" style={{ marginTop: 6 }}>Recorded values are immutable source data and are shown as plain text.</p>
         </Section>
       ) : null}
       {e.kind === "remediation" ? (
@@ -534,7 +525,6 @@ function ActionsTab({ node }: { node: GraphNode }) {
           </Section>
         );
       })}
-      <p className="kit-small kit-muted">These are reviewed, operator-initiated actions. Only two touch an asset: approved discovery and running a module you name. Both confirm the target is a usable address (never a hostname) before they start; the authorization is your action.</p>
     </>
   );
 }
@@ -567,7 +557,6 @@ function HistoryTab({ detail }: { detail: NodeDetail }) {
             ))}
           </ul>
         )}
-        <p className="kit-small kit-muted">Source observations are immutable. Reconciliation updates the current summary and keeps earlier records.</p>
       </Section>
     </>
   );
@@ -738,7 +727,6 @@ function ChatTab({ detail }: { detail: NodeDetail }) {
           <div className="kit-grow">
             <strong>The assistant wants to run a live action.</strong>
             <p className="kit-small kit-break" style={{ margin: "4px 0" }}>{pending.action.summary}</p>
-            <p className="kit-small kit-muted">It touches a real target. Approve only if you authorize it; rejecting lets the assistant continue without it.</p>
             <div className="kit-row-wrap" style={{ marginTop: 6 }}>
               <Button small variant="danger" busy={decide.busy} onClick={() => resolvePending("approve")}>Approve and run</Button>
               <Button small busy={decide.busy} onClick={() => resolvePending("reject")}>Reject</Button>

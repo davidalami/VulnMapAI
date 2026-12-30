@@ -256,7 +256,6 @@ function Advisories({ nodeId }: { nodeId: string }) {
                 ))}
               </ul>
             )}
-            <p className="kit-small kit-muted">Recording a reference creates a potential finding with attributed severity. It does not test or confirm anything.</p>
           </>
         ) : null}
       </div>
@@ -565,8 +564,8 @@ function Modules({ nodeId }: { nodeId: string }) {
       description: `Metasploit module \`${c.path}\` mentions this product in its name or description.`,
       severityRationale: "No severity is attributed: a module reference is not a finding.",
       limitations: c.versionConfirmed
-        ? "The discovered version text appears in the module. That is a reference, not a test: the module was not run and the target was not probed for this weakness."
-        : "Matched on product name only. The discovered version does not appear in the module, so applicability is unknown.",
+        ? "The discovered version appears in the module."
+        : "Matched on product name only.",
     });
     await afterWrite();
     load();
@@ -646,7 +645,6 @@ function Modules({ nodeId }: { nodeId: string }) {
                 ))}
               </ul>
             )}
-            <p className="kit-small kit-muted">“Version confirmed” means the discovered version text appears in the module. Recording one is a reference, not proof the target is exploitable. Running one is your authorization: the server confirms the target is a usable address (never a hostname) before it launches, and only a session that opens counts as proof.</p>
           </>
         ) : null}
       </div>
@@ -677,7 +675,6 @@ function Relevance({ nodeId }: { nodeId: string }) {
           <legend>Relevance to the assessment</legend>
           <div className="kit-stack-sm">{RELEVANCE_STATES.map((r) => <label key={r} className="kit-check"><input type="radio" name="relevance" checked={relevance === r} onChange={() => setRelevance(r)} />{titleCase(r)}</label>)}</div>
         </fieldset>
-        <p className="kit-small kit-muted">Only the review flag changes. The recorded value and its source artifact stay as imported.</p>
       </div>
     </Dialog>
   );
@@ -754,7 +751,6 @@ function Discovery({ nodeId }: { nodeId: string }) {
             </Field>
             <label className="kit-check"><input type="checkbox" checked={udp} onChange={(e) => setUdp(e.target.checked)} />Also scan UDP</label>
             <label className="kit-check"><input type="checkbox" checked={ipv6} onChange={(e) => setIpv6(e.target.checked)} />Allow this IPv6 target</label>
-            <p className="kit-small kit-muted">This runs nmap against the target: open ports first, then version detection and the discovery script category. Nothing is exploited. Results are imported into this engagement and appear on the graph.</p>
           </>
         ) : (
           <div className="kit-stack-sm" role="status" aria-live="polite">

@@ -384,7 +384,6 @@ export function ImportDialog({ nodeId, jobId: initialJobId }: { nodeId?: string;
                     </label>
                   ))}
                 </div>
-                <p className="kit-small kit-muted">Services, observations, ranked candidates and advisories from the run are read as records. An advisory becomes a potential finding, never a confirmed one.</p>
               </fieldset>
             ) : (
               <>
@@ -416,7 +415,6 @@ export function ImportDialog({ nodeId, jobId: initialJobId }: { nodeId?: string;
               <div className="kit-stack-sm" role="status" aria-live="polite">
                 <div className="kit-row"><span className="kit-spinner" aria-hidden="true" /><span>{job.stage}…</span><span className="kit-muted kit-num">{job.progress}%</span></div>
                 <div className="kit-progress" role="progressbar" aria-valuenow={job.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Import progress"><span style={{ width: `${job.progress}%` }} /></div>
-                <p className="kit-small kit-muted">The engagement is not changed until you review and commit the change set.</p>
               </div>
             ) : null}
             {job.status === "failed" ? (
@@ -494,7 +492,6 @@ export function ExportDialog() {
           <div className="kit-grow"><strong>Findings (CSV)</strong><p className="kit-small kit-secondary">One row per finding record with severity, validation, remediation status and dates. Cells are neutralized against spreadsheet formulas.</p></div>
           <Button icon="download" busy={submit.busy} disabledReason={reason} onClick={() => run("findings-csv")}>CSV</Button>
         </div>
-        <p className="kit-small kit-muted">Exports are logged in the engagement history. Graph filters do not change the JSON and CSV exports.</p>
       </div>
     </Dialog>
   );
