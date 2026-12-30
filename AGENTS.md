@@ -30,6 +30,17 @@ JSON file per service (`<host>_<port>.json`, `_udp` for UDP) carries the finding
 `candidates`, `advisory_ids`, `status` and `proof_of_concept` (null unless an authorized module
 opened a session). The workspace imports a run through `engage/run_adapter.py`.
 
+Nmap's `-sV` names the server technology (a Gitea instance on 3000 reads as a "Golang net/http
+server"), so when a model is configured `PenetrationTester._fingerprint` refines the identity from
+nmap's own probe and NSE evidence (`advising/fingerprint.py`, prompt `fingerprint_service_prompt`)
+before ranking and the advisory lookup — a better product sharpens both. It runs only for a generic
+or web-stack label with evidence to read (`_worth_refining`), caches per identity, is capped per run
+(`FINGERPRINT_CALL_CAP`), and applies a change only at medium/high confidence. The reason is stored
+as an `ai-fingerprint` script entry (surfaced by `run_adapter.py` as an `analysis:fingerprint`
+observation), never applied silently. With no model (`enable_fingerprint` off) nmap's identity
+stands. The heuristic `recon/nmap_identity.py::refine_service_identity` still runs first in the
+scanner and importer and needs no model.
+
 ## Engage workspace
 
 The Flask app also serves a graph-based assessment workspace at `/engage`, backed by the

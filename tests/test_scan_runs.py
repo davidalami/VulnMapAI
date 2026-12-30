@@ -513,3 +513,83 @@ def test_a_failed_scan_keeps_coverage_for_hosts_already_checked(batch, monkeypat
     assert rows['10.0.0.6']['services'][0]['advisory_lookup'] == 'pending'
     assert saved['summary'].startswith('The scan did not finish.')
     assert '10.0.0.8' not in rows
+
+
+# --- LLM-assisted fingerprinting ---
+
+_GITEA = {
+    'host': '10.0.0.5', 'port': 3000, 'name': 'http',
+    'product': 'Golang net/http server', 'version': '',
+    'script': {'http-title': 'Gitea: Git with a cup of tea',
+               'http-set-cookie': 'i_like_gitea=abc; Path=/'},
+}
+
+
+def test_the_model_refines_a_generic_service_fingerprint(batch):
+    ScriptedScanner.results = [dict(_GITEA)]
+    seen = {}
+
+    def fake_fingerprint(identity, evidence):
+        seen['identity'] = identity
+        seen['evidence'] = evidence
+        return {'service': 'http', 'product': 'Gitea', 'version': '1.21.3', 'cpe': '',
+                'confidence': 'high', 'reason': 'The http-title and i_like_gitea cookie identify Gitea.'}
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root'],
+                      fingerprint=fake_fingerprint, enable_fingerprint=True).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    saved = json.loads((directory / '10.0.0.5_3000.json').read_text())
+    identity = saved['finding']['identity']
+    assert identity['product'] == 'Gitea' and identity['version'] == '1.21.3'
+    assert saved['title'] == 'Gitea 1.21.3'
+    # The reasoning is recorded as an observation, never silently applied.
+    assert 'ai-fingerprint' in identity['script']
+    assert 'Gitea' in identity['script']['ai-fingerprint'] and 'nmap read this as' in identity['script']['ai-fingerprint']
+    # The model saw nmap's own evidence, and the refined product reached the exploit ranker.
+    assert 'i_like_gitea' in seen['evidence']
+    assert RecordingExploitManager.seen[0][1] == 'Gitea'
+
+
+def test_fingerprinting_is_skipped_when_no_model_is_configured(batch):
+    ScriptedScanner.results = [dict(_GITEA)]
+
+    def must_not_run(identity, evidence):
+        raise AssertionError('the model must not be called when fingerprinting is off')
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root'],
+                      fingerprint=must_not_run, enable_fingerprint=False).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    identity = json.loads((directory / '10.0.0.5_3000.json').read_text())['finding']['identity']
+    assert identity['product'] == 'Golang net/http server'
+    assert 'ai-fingerprint' not in identity['script']
+
+
+def test_a_low_confidence_or_empty_refinement_keeps_nmaps_identity(batch):
+    ScriptedScanner.results = [dict(_GITEA)]
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root'],
+                      enable_fingerprint=True,
+                      fingerprint=lambda i, e: {'product': 'Gitea', 'confidence': 'low', 'reason': 'maybe'}).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    identity = json.loads((directory / '10.0.0.5_3000.json').read_text())['finding']['identity']
+    assert identity['product'] == 'Golang net/http server'  # low confidence is not applied
+    assert 'ai-fingerprint' not in identity['script']
+
+
+def test_a_confidently_identified_service_is_not_sent_to_the_model(batch):
+    # Nmap already names a specific, non-web product, so there is nothing to refine.
+    ScriptedScanner.results = [{'host': '10.0.0.5', 'port': 22, 'name': 'ssh', 'product': 'OpenSSH',
+                                'version': '9.6p1', 'script': {'ssh-hostkey': 'ssh-ed25519 AAAA...'}}]
+
+    def must_not_run(identity, evidence):
+        raise AssertionError('a well-identified service must not be refined')
+
+    PenetrationTester(TargetScope.parse(['10.0.0.0/24']), 17, report_root=batch['root'],
+                      fingerprint=must_not_run, enable_fingerprint=True).scan_and_report()
+
+    _, directory = _only_run(batch['root'])
+    identity = json.loads((directory / '10.0.0.5_22.json').read_text())['finding']['identity']
+    assert identity['product'] == 'OpenSSH'
