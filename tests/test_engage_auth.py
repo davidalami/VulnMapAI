@@ -72,6 +72,16 @@ def test_network_mode_needs_the_password(tmp_path, monkeypatch):
     assert client.get('/api/session').status_code == 200
 
 
+def test_network_mode_accepts_a_non_ascii_password(tmp_path, monkeypatch):
+    # compare_digest rejects str with non-ASCII; a correct "café" password must still log in, not 500.
+    application, auth = _app(tmp_path, monkeypatch, VULNMAPAI_AUTH='network', VULNMAPAI_PASSWORD='café-p\u00e9')
+    assert auth.mode == 'network'
+    client = application.test_client()
+    assert client.post('/api/login', json={'password': 'wrong-\u00e9'}).status_code == 403
+    assert client.post('/api/login', json={'password': 'café-p\u00e9'}).status_code == 200
+    assert client.get('/api/session').status_code == 200
+
+
 def test_network_mode_without_a_password_falls_back_to_local(tmp_path, monkeypatch):
     monkeypatch.delenv('VULNMAPAI_PASSWORD', raising=False)
     _application, auth = _app(tmp_path, monkeypatch, VULNMAPAI_AUTH='network')

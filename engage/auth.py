@@ -112,7 +112,10 @@ class Auth:
 
     def check_password(self, password):
         """Constant-time comparison of a presented password against the configured one."""
-        return bool(self.password) and hmac.compare_digest(password or '', self.password)
+        # Encode to bytes: compare_digest rejects str with non-ASCII, so a correct non-ASCII
+        # password (e.g. "café-password") would otherwise raise TypeError and 500 the login.
+        return bool(self.password) and hmac.compare_digest(
+            (password or '').encode('utf-8'), self.password.encode('utf-8'))
 
     def access_url(self):
         """The URL the launcher opens to establish a session (local mode), or the plain page."""
