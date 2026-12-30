@@ -68,9 +68,14 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
   `network` with no password falls back to `local`. Set it on in packaging, never in tests.
 - `engage/scans.py` is the New-scan flow: `POST /api/scans` creates an engagement and scans several
  IP/CIDR targets into it through `orchestration/scan_service.py`; hostnames are refused and every bad
- line is reported with its number. Per-host `engage/discovery.py` still scans a single existing node.
- Single-user mode is the default (`VULNMAPAI_SINGLE_USER`, capability `singleUser`): the request
- identity is the administrator and the UI hides role switching.
+ line is reported with its number. When a scan starts, each single-host target is drawn on the canvas
+ at once as an asset node (`_ensure_target_nodes`, keyed `asset|<canonical>` exactly as the import
+ keys it, so the end-of-scan import reconciles rather than duplicates); the scan job carries those
+ `nodeIds`, and the UI shows a node as "scanning" while a running scan (or discovery) points at it
+ (`scanRunningFor`/`assetScanningFor` in `engage-store.ts`). A CIDR target is not pre-drawn, because
+ its hosts are unknown until the scan finds them. Per-host `engage/discovery.py` still scans a single
+ existing node. Single-user mode is the default (`VULNMAPAI_SINGLE_USER`, capability `singleUser`):
+ the request identity is the administrator and the UI hides role switching.
 - Two workspace operations touch the network, and both are closed vocabularies rather than
  command runners: `engage/discovery.py` (an nmap discovery run that now ranks Metasploit
  candidates and looks up advisories through the same `orchestration/scan_service.py` engine the

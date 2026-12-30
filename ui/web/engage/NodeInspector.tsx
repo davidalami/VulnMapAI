@@ -16,7 +16,7 @@ import {
 import { actionsFor, contextFor, GROUP_ORDER } from "./action-registry.ts";
 import { chatKey, useChat, type ChatTurn } from "./chat-store.ts";
 import type { ChatPending } from "../api.ts";
-import { afterWrite, discoveryRunningFor, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
+import { afterWrite, assetScanningFor, nodeById, useEngage, type InspectorTab } from "./engage-store.ts";
 import { KIND_LABEL, kindCounts, KIND_PLURAL, presentNode } from "./entity-presenters.ts";
 import { useGraphView } from "./graph-view-store.ts";
 import { isCanvasKind } from "./graph-model.ts";
@@ -258,7 +258,8 @@ function ScanSections({ detail }: { detail: NodeDetail }) {
 function OverviewTab({ detail }: { detail: NodeDetail }) {
   const e = detail.node.entity;
   const discoveries = useEngage((s) => s.discoveries);
-  const assetScanning = discoveryRunningFor(detail.node.id, discoveries);
+  const scans = useEngage((s) => s.scans);
+  const assetScanning = assetScanningFor(detail.node.id, discoveries, scans);
   // Linked entities names the structural neighbours only. Observations and findings are attributes
   // of this node: they appear in the sections below, not as peers in this list.
   const linkedCanvas = detail.linked.filter((l) => isCanvasKind(l.entityKind));
@@ -308,7 +309,8 @@ function OverviewTab({ detail }: { detail: NodeDetail }) {
 
 function DetailsTab({ detail }: { detail: NodeDetail }) {
   const discoveries = useEngage((s) => s.discoveries);
-  const assetScanning = discoveryRunningFor(detail.node.id, discoveries);
+  const scans = useEngage((s) => s.scans);
+  const assetScanning = assetScanningFor(detail.node.id, discoveries, scans);
   const e = detail.node.entity;
   const users = useApp((s) => s.users);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;

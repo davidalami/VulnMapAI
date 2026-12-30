@@ -291,6 +291,20 @@ export function discoveryRunningFor(nodeId: string | null | undefined, discoveri
   return !!nodeId && discoveries.some((d) => d.nodeId === nodeId && d.status === "running");
 }
 
+/** True while a New-scan job that covers this asset node is still running. */
+export function scanRunningFor(nodeId: string | null | undefined, scans: ScanJob[]): boolean {
+  return !!nodeId && scans.some((s) => s.status === "running" && (s.nodeIds ?? []).includes(nodeId));
+}
+
+/** An asset node counts as scanning while either a discovery or a New-scan job is working on it. */
+export function assetScanningFor(
+  nodeId: string | null | undefined,
+  discoveries: DiscoveryJob[],
+  scans: ScanJob[],
+): boolean {
+  return discoveryRunningFor(nodeId, discoveries) || scanRunningFor(nodeId, scans);
+}
+
 export function nodeById(graph: GraphReadModel | null, id: string | null | undefined): GraphNode | null {
   if (!graph || !id) return null;
   return graph.nodes.find((n) => n.id === id) ?? null;

@@ -104,6 +104,90 @@ def _validate(body):
     return {'targets': accepted, 'topPorts': top_ports, 'udp': udp, 'ipv6': ipv6}
 
 
+def _single_host(target):
+    """
+    Returns the bare host address for a single-address target, or None for a range.
+
+    `parse_targets` canonicalizes every target to a network (a single IP becomes `/32` or `/128`).
+    A single-host target can be drawn on the canvas as one asset node straight away; a wider range
+    cannot, because its individual hosts are only known once the scan has found them.
+
+    Args:
+        target (str): A canonical network string from `parse_targets`.
+
+    Returns:
+        str: The host address, or None when the target covers more than one address.
+    """
+    try:
+        network = ipaddress.ip_network(target)
+    except ValueError:
+        return None
+    if network.num_addresses != 1:
+        return None
+    return str(network.network_address)
+
+
+def _ensure_target_nodes(ctx, user, engagement_id, targets):
+    """
+    Creates an asset node for each single-host target so a scan's targets appear on the canvas the
+    moment it starts, not only when it finishes.
+
+    Each node is keyed exactly as the end-of-scan import keys it (`asset|<canonical>`, via
+    `parse_identifier`), so the import reconciles with the node instead of creating a duplicate.
+    Ranges, and targets already on the graph, are left as they are. Pre-creating is a convenience:
+    if it fails for any reason the scan still runs and the nodes appear at import time as before.
+
+    Args:
+        ctx (Context): The store.
+        user (dict): Acting user.
+        engagement_id (str): Engagement being scanned.
+        targets (list): Canonical target strings from `parse_targets`.
+
+    Returns:
+        list: Node ids for the single-host targets, for the scan job to point at.
+    """
+    from engage.core import commit
+    from engage.graph import create_entity, ensure_permitted_asset
+    from engage.identifiers import parse_identifier
+
+    canonicals = []
+    for target in targets:
+        host = _single_host(target)
+        if host is None:
+            continue
+        parsed = parse_identifier(host)
+        if parsed['ok'] and parsed['canonical'] not in canonicals:
+            canonicals.append(parsed['canonical'])
+    if not canonicals:
+        return []
+
+    def mutator(tx):
+        node_ids = []
+        for canonical in canonicals:
+            key = 'asset|{}'.format(canonical)
+            existing = tx.doc['keys'].get(key)
+            if existing:
+                node_ids.append(tx.doc['nodeByEntity'].get(existing))
+                continue
+            parsed = parse_identifier(canonical)
+            entry = ensure_permitted_asset(tx, canonical)
+            asset = create_entity(tx, 'asset', {
+                'identifier': canonical, 'identifierType': parsed['type'],
+                'displayName': canonical, 'scopeEntry': entry, 'addedVia': 'operator',
+                'lastObservedAt': None,
+            })
+            tx.doc['keys'][key] = asset['id']
+            tx.log('asset.add', 'Added target {} for scanning'.format(canonical), {'entityId': asset['id']})
+            node_ids.append(tx.doc['nodeByEntity'][asset['id']])
+        return node_ids
+
+    try:
+        return [node_id for node_id in commit(ctx, engagement_id, user, mutator) if node_id]
+    except Exception as error:  # never block a scan on a canvas convenience
+        print('[engage] could not pre-create target nodes: {}'.format(error))
+        return []
+
+
 def create_and_scan(ctx, user, body, scanner=None, runner=None):
     """
     Creates an engagement for the given targets and starts scanning them in one step.
@@ -173,10 +257,14 @@ def start_scan(ctx, user, engagement_id, body, scanner=None, runner=None):
     doc = get_doc(ctx, user, engagement_id)
     require_permission(ctx, user, doc, 'import.run', 'start scans')
     request = _validate(body)
+    # Draw the single-host targets on the canvas now, as "scanning"; the import reconciles with them.
+    node_ids = _ensure_target_nodes(ctx, user, engagement_id, request['targets'])
+    doc = get_doc(ctx, user, engagement_id)  # the commit above replaced the stored document
     job = {
         'id': new_id('scan'),
         'engagementId': engagement_id,
         'targets': request['targets'],
+        'nodeIds': node_ids,
         'identifier': ', '.join(request['targets']),
         'settings': {'topPorts': request['topPorts'], 'udp': request['udp'], 'ipv6': request['ipv6']},
         'status': 'running',

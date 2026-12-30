@@ -85,6 +85,50 @@ def test_a_new_scan_creates_an_engagement_and_fills_its_graph(store):
     services = [n for n in nodes if n['entityKind'] == 'service']
     assert {n['entity']['host'] if 'host' in n['entity'] else None for n in services}  # services exist
     assert len(services) == 2, 'both hosts were scanned into the one engagement'
+    # The targets were drawn as asset nodes when the scan started; the import reconciled with them
+    # by address rather than creating duplicates, so there are exactly two.
+    assets = [n for n in nodes if n['entityKind'] == 'asset']
+    assert {n['entity']['identifier'] for n in assets} == {'192.0.2.10', '192.0.2.11'}
+
+
+def test_a_new_scan_shows_its_single_host_targets_on_the_canvas_immediately(store):
+    admin = get_user(store, 'usr_admin')
+    # A blocking runner holds the scan in the running state while we inspect the graph.
+    import threading
+    release = threading.Event()
+    result = create_and_scan(store, admin, {'targets': ['192.0.2.10', '192.0.2.11']},
+                             runner=lambda *a: release.wait(10))
+    engagement_id = result['engagementId']
+    scan = result['scan']
+    try:
+        # Both single-host targets are already asset nodes, and the running job points at them, so
+        # the UI shows them as "scanning" (scanRunningFor matches a running job's nodeIds to a node).
+        assert scan['status'] == 'running'
+        assert len(scan['nodeIds']) == 2 and all(scan['nodeIds'])
+        assets = [n for n in read_graph(store, admin, engagement_id)['nodes'] if n['entityKind'] == 'asset']
+        assert {n['entity']['identifier'] for n in assets} == {'192.0.2.10', '192.0.2.11'}
+        assert set(scan['nodeIds']) == {n['id'] for n in assets}
+    finally:
+        release.set()
+        _wait(store, engagement_id, scan['id'])
+
+
+def test_a_cidr_target_is_not_pre_created_as_a_single_node(store):
+    admin = get_user(store, 'usr_admin')
+    import threading
+    release = threading.Event()
+    result = create_and_scan(store, admin, {'targets': ['192.0.2.10', '192.0.2.0/30']},
+                             runner=lambda *a: release.wait(10))
+    scan = result['scan']
+    try:
+        # The single host is drawn now; the /30 range is not, because its hosts are not known yet.
+        assert len(scan['nodeIds']) == 1
+        assets = [n for n in read_graph(store, admin, result['engagementId'])['nodes']
+                  if n['entityKind'] == 'asset']
+        assert {n['entity']['identifier'] for n in assets} == {'192.0.2.10'}
+    finally:
+        release.set()
+        _wait(store, result['engagementId'], scan['id'])
 
 
 def test_a_hostname_target_is_refused_before_anything_runs(store):

@@ -167,7 +167,10 @@ export interface ModuleRunJob {
 }
 /** One scan started from the New-scan flow: several targets into one engagement. */
 export interface ScanJob {
-  id: string; engagementId: string; targets: string[]; identifier: string;
+  id: string; engagementId: string; targets: string[];
+  /** Canvas nodes for the single-host targets, shown as "scanning" while this job runs. */
+  nodeIds?: string[];
+  identifier: string;
   settings: { topPorts: number; udp: boolean; ipv6: boolean };
   status: "running" | "complete" | "failed" | "canceled" | "interrupted";
   stage: string; runId: string | null; importId: string | null; startedByName: string;
