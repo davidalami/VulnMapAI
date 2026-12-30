@@ -211,12 +211,10 @@ def create_and_scan(ctx, user, body, scanner=None, runner=None):
     from datetime import datetime, timedelta, timezone
     from engage.graph import create_engagement
 
-    accepted, rejected = parse_targets(body)
-    if rejected:
-        raise invalid('Some targets are not usable; fix them and try again.',
-                      {'field': 'targets', 'rejected': rejected})
-    if not accepted:
-        raise invalid('Enter at least one IP address or CIDR to scan.', {'field': 'targets'})
+    # Validate the whole request up front, before any engagement is written: a rejected setting
+    # (an IPv6 target without the option, a bad port count) must not leave an empty engagement behind.
+    request = _validate(body)
+    accepted = request['targets']
     now = datetime.now(timezone.utc)
     name = (body.get('name') or '').strip()
     if len(name) < 3:
@@ -230,8 +228,8 @@ def create_and_scan(ctx, user, body, scanner=None, runner=None):
         'windowEnd': (now + timedelta(days=14)).isoformat(),
     })
     scan = start_scan(ctx, user, engagement['id'], {
-        'targets': accepted, 'topPorts': body.get('topPorts', 500),
-        'udp': body.get('udp', False), 'ipv6': body.get('ipv6', False),
+        'targets': accepted, 'topPorts': request['topPorts'],
+        'udp': request['udp'], 'ipv6': request['ipv6'],
     }, scanner=scanner, runner=runner)
     return {'engagementId': engagement['id'], 'engagement': engagement, 'scan': scan}
 

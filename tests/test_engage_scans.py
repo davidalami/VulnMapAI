@@ -139,6 +139,19 @@ def test_a_hostname_target_is_refused_before_anything_runs(store):
     assert caught.value.details['rejected'][0]['input'] == 'app.example.test'
 
 
+def test_a_rejected_new_scan_leaves_no_empty_engagement_behind(store):
+    # A setting rejected by validation (an IPv6 target without the option, a bad port count) must be
+    # caught before the engagement is written, or every failed attempt orphans an empty engagement.
+    admin = get_user(store, 'usr_admin')
+    before = len(store.db['engagements'])
+    for bad in ({'targets': ['2001:db8::1']},  # IPv6 target, ipv6 option off
+                {'targets': ['192.0.2.10'], 'topPorts': 0}):
+        with pytest.raises(ApiError) as caught:
+            create_and_scan(store, admin, bad, scanner=FakeScanner())
+        assert caught.value.status == 422
+    assert len(store.db['engagements']) == before, 'a rejected request must not create an engagement'
+
+
 def test_the_port_count_is_bounded(store):
     admin = get_user(store, 'usr_admin')
     engagement = create_and_scan(store, admin, {'targets': ['192.0.2.10'], 'topPorts': 50},
