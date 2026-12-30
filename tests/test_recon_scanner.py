@@ -739,3 +739,41 @@ def test_unnamed_service_gets_no_followup(monkeypatch):
     result = {'host': '10.0.0.5', 'port': 9999, 'protocol': 'tcp'}
     assert scanner._apply_followups(result) == result
     assert calls == []
+
+
+def test_followup_refuses_an_http_probe_on_a_service_nmap_named():
+    # ssh is a service nmap identified specifically, so an HTTP probe is still refused on it.
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    with pytest.raises(FollowupRefused, match='does not apply'):
+        scanner.run_followup('http-title', '10.0.0.5', 22, 'ssh')
+
+
+def test_followups_probe_an_unidentified_open_port_for_http(tmp_path, monkeypatch):
+    # Nmap found port 3000 open but mislabeled it "ppp" with no product; a direct HTTP probe still
+    # recovers the title so the fingerprint has something to read.
+    scanner = NetworkScanner(['10.0.0.5'], 1, output_dir=tmp_path)
+    scan = _FakeScan({
+        '10.0.0.5': _tcp_host({
+            3000: {'state': 'open', 'name': 'ppp', 'script': {'http-title': 'Cube Case Gitea'}},
+        }),
+    })
+
+    def fake_scan(hosts, ports, arguments):
+        scan.scan(hosts, ports, arguments)
+        return scan
+
+    monkeypatch.setattr(scanner, '_scan_nmap', fake_scan)
+
+    result = scanner._apply_followups({'host': '10.0.0.5', 'port': 3000, 'protocol': 'tcp', 'name': 'ppp'})
+    assert result['script'].get('http-title') == 'Cube Case Gitea'
+    assert any('--script=http-title' in call[2] for call in scan.calls)
+
+
+def test_followups_do_not_probe_a_port_nmap_already_identified(tmp_path, monkeypatch):
+    # A port with a product is left alone: no speculative HTTP probe.
+    scanner = NetworkScanner(['10.0.0.5'], 1, output_dir=tmp_path)
+    calls = []
+    monkeypatch.setattr(scanner, 'run_followup', lambda *a, **k: calls.append(a) or {})
+    scanner._apply_followups({'host': '10.0.0.5', 'port': 3000, 'protocol': 'tcp',
+                              'name': 'ppp', 'product': 'Some PPP daemon'})
+    assert calls == []  # identified service, nothing probed

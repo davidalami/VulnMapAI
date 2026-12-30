@@ -273,6 +273,10 @@ class ScannerConstants:
         "smtp": ("smtp-commands",),
     }
     TLS_PORTS = frozenset({443, 8443})
+    # Probes to try on an open TCP port nmap left unidentified: a web app on a nonstandard port is
+    # often mislabeled (reported as "ppp", "unknown", ...), and these speak HTTP directly, so they
+    # recover a title and headers to fingerprint from. On a non-HTTP port they return nothing.
+    HTTP_PROBE_CHECKS = ("http-title", "http-headers")
 
 
 class PenetrationTesterConstants:
