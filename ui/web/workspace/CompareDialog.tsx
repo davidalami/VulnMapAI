@@ -4,20 +4,7 @@ import { useMemo, useState } from "react";
 import { api, type RunDiff } from "../api.ts";
 import { useApp } from "../app-store.ts";
 import { Button, Dialog, ErrorBanner, Field, Loading, useSubmit } from "../ui.tsx";
-
-function line(item: Record<string, unknown>): string {
-  const host = item.host as string | undefined;
-  const port = item.port as number | undefined;
-  const proto = (item.protocol as string) ?? "tcp";
-  const where = host && port !== undefined ? `${host}:${port}/${proto}` : host ?? "";
-  const bits = [where];
-  if (item.service) bits.push(String(item.service));
-  if (item.id) bits.push(String(item.id));
-  if (item.module) bits.push(String(item.module));
-  if (item.path) bits.push(String(item.path));
-  if (item.from || item.to) bits.push(`${item.from ?? "?"} → ${item.to ?? "?"}`);
-  return bits.filter(Boolean).join(" · ");
-}
+import { compareRowLine as line } from "./compare-format.ts";
 
 const SECTIONS: Array<[keyof RunDiff, string]> = [
   ["ports_opened", "Ports opened"],
