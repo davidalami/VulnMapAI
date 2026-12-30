@@ -50,7 +50,11 @@ LLM_URL=http://localhost:8000/v1/chat/completions
 LLM_KEY=your-api-key
 LLM_MODEL=deepseek-ai/DeepSeek-V4-Flash-0731   # optional, this is the default
 ```
-The `.env` is loaded automatically at startup. If `LLM_URL` or `LLM_KEY` is missing, you will be prompted for it.
+The `.env` is loaded automatically at startup, from the checkout no matter which directory you
+launch from. Running with Docker, `compose.yml` reads the same `.env` and passes it into the
+container (the file is never baked into the image). When the endpoint and key are present the
+Settings dialog shows them as supplied by the environment and the health check stops warning about
+AI; otherwise set them from the browser in **Settings** (the wrench in the top bar).
 
 ### Advisory evidence
 Before the model writes a report, VulnMapAI looks up the service against public advisory sources. The model is told to name a vulnerability only when that lookup returned it, and to put the record's URL next to the id. No API key is required.

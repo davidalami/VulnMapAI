@@ -19,6 +19,13 @@ services:
       - "127.0.0.1:1337:1337"
     volumes:
       - vulnmapai-data:/data
+    # Pass the checkout's own .env (LLM_URL/LLM_KEY and the rest) into the container so credentials
+    # configured there populate the app and the UI shows no "not configured" warning. The file is
+    # never baked into the image (.dockerignore excludes it); it is read at `up` time. Optional, so
+    # the default launch still works with no .env. You can also set these in the Settings dialog.
+    env_file:
+      - path: .env
+        required: false
     environment:
       VULNMAPAI_AUTH: "local"
       VULNMAPAI_SINGLE_USER: "1"

@@ -4,11 +4,15 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()  # read LLM_* credentials from a local .env when present
-
 DEFAULT_LLM_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
 
 PROJECT_ROOT = Path(__file__).resolve().parent
+
+# Read LLM_* and other credentials from the checkout's own .env, whatever directory the server was
+# started from. An explicit path is used because find_dotenv() searches the current working
+# directory, so a launcher that starts the server elsewhere would otherwise miss it. Values already
+# in the real environment win (override=False), so a container's own configuration is never shadowed.
+load_dotenv(PROJECT_ROOT / '.env')
 
 EXPLOITS_DIR = "/usr/share/metasploit-framework/modules/exploits"
 MSF_INDEX_FILE = PROJECT_ROOT / 'resources' / 'msf_index.json'

@@ -116,6 +116,11 @@ The Flask app also serves a graph-based assessment workspace at `/engage`, backe
   is exempt from the auth gate so a container health check works. The server runs threaded in one
   process.
 - `report/engage-db.json` is the workspace database and is not tracked.
+- Credentials come from the environment first: `config.py` loads the checkout's `.env` at startup
+  (explicit `PROJECT_ROOT/.env`, so the working directory does not matter), and `compose.yml` reads
+  the same `.env` (`env_file`, optional) and passes it into the container — the file is never baked
+  into the image. `engage/settings.py` freezes the keys the environment provided at import, so those
+  show as environment-supplied (read-only, no warning) and are never shadowed by the settings file.
 - `report/settings.json` holds endpoints and keys set from the UI (`engage/settings.py`), written
   owner-only and not tracked. A value already in the real environment wins and is read-only in the
   UI; a saved secret is never returned by the API. `GET /api/health` reports what works and what a
