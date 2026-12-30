@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import type { EngageEvent, Engagement, GraphNode, GraphReadModel, ImportJob, ReportRecord } from "../../shared/contracts.ts";
 import { api, ApiFailure, type DiscoveryJob, type ScanJob } from "../api.ts";
-import { writeEngagePrefs } from "../app-store.ts";
+import { useApp, writeEngagePrefs } from "../app-store.ts";
 import { DEFAULT_FILTERS, type Filters } from "./graph-model.ts";
 import { useGraphView } from "./graph-view-store.ts";
 
@@ -120,6 +120,9 @@ export const useEngage = create<EngageStore>((set, get) => {
         if (payload.scan) {
           get().upsertScan(payload.scan);
           if (payload.scan.status === "complete") scheduleRefresh();
+          // A finished scan writes a run directory; refresh the shared catalog so Compare can see it
+          // without a page reload (it is otherwise loaded only at boot).
+          if (payload.scan.status !== "running") void useApp.getState().refreshScanRuns();
         }
         break;
       }

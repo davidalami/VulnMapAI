@@ -83,6 +83,8 @@ interface AppStore {
   theme: "light" | "dark";
   boot: () => Promise<void>;
   refreshHealth: () => Promise<void>;
+  refreshCapabilities: () => Promise<void>;
+  refreshScanRuns: () => Promise<void>;
   refreshEngagements: () => Promise<Engagement[]>;
   switchUser: (userId: string) => Promise<void>;
   setTheme: (pref: ThemePreference) => void;
@@ -112,6 +114,14 @@ export const useApp = create<AppStore>((set, get) => ({
 
   refreshHealth: async () => {
     try { set({ health: await api.health() }); } catch { /* health is advisory; ignore */ }
+  },
+
+  refreshCapabilities: async () => {
+    try { set({ capabilities: await api.capabilities() }); } catch { /* re-reads on next boot */ }
+  },
+
+  refreshScanRuns: async () => {
+    try { set({ scanRuns: await api.scanRuns() }); } catch { /* catalog re-reads on next boot */ }
   },
 
   refreshEngagements: async () => {

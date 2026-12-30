@@ -47,7 +47,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     const result = await api.saveSettings(edits);
     setFields(result.fields);
     setEdits({});
-    await useApp.getState().refreshHealth();
+    // Refresh health and capabilities: configuring AI here should enable chat without a reload.
+    await Promise.all([useApp.getState().refreshHealth(), useApp.getState().refreshCapabilities()]);
     toast.ok("Settings saved");
   });
   const runTest = () => testing.run(async () => { setTest(await api.testLlm()); });
