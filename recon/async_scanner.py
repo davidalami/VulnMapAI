@@ -896,9 +896,28 @@ class NetworkScanner:
                 self.logger.info(ScannerConstants.FOLLOWUP_FAILED.format(
                     check=check, host=host, port=port))
                 self.logger.info(str(error))
+        # nmap reads the product for some services but never the version, because that needs
+        # a short application conversation nmap does not hold. Recover it with a read-only
+        # probe when the product is known but the version is not; the reply joins the evidence
+        # and is parsed by the re-refinement below.
+        if not result.get('version') and service == 'irc':
+            from recon.version_probe import irc_version_banner
+            banner = irc_version_banner(host, port)
+            if banner:
+                merged['irc-version'] = banner
         if merged:
             result = dict(result)
             result['script'] = merged
+            # Re-refine now that follow-up output and any version probe are in the evidence:
+            # a version only visible there (UnrealIRCd's numerics, an NSE banner) is applied.
+            evidence = '\n'.join(str(value) for value in merged.values())
+            name, product, version = refine_service_identity(
+                result.get('name') or '', result.get('product'), result.get('version'), evidence)
+            result['name'] = name
+            if product:
+                result['product'] = product
+            if version:
+                result['version'] = version
         return result
 
     def execute_scan(self) -> Dict:

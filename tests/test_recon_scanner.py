@@ -741,6 +741,44 @@ def test_unnamed_service_gets_no_followup(monkeypatch):
     assert calls == []
 
 
+def test_followups_recover_irc_version_from_a_registration_probe(monkeypatch):
+    # nmap named the product (UnrealIRCd) but left the version empty; the probe reads the
+    # registration numerics, which the re-refinement turns into a version.
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    monkeypatch.setattr(scanner, 'run_followup', lambda *a, **k: {})
+    import recon.version_probe as version_probe
+    monkeypatch.setattr(
+        version_probe, 'irc_version_banner',
+        lambda host, port, **kwargs: ':irc 004 vmscan irc Unreal3.2.8.1 a b',
+    )
+
+    result = scanner._apply_followups({
+        'host': '10.0.0.5', 'port': 6667, 'protocol': 'tcp',
+        'name': 'irc', 'product': 'UnrealIRCd',
+    })
+
+    assert result['version'] == '3.2.8.1'
+    assert 'Unreal3.2.8.1' in result['script']['irc-version']
+
+
+def test_followups_do_not_probe_irc_when_nmap_already_has_the_version(monkeypatch):
+    scanner = NetworkScanner(['10.0.0.5'], 1)
+    monkeypatch.setattr(scanner, 'run_followup', lambda *a, **k: {})
+    import recon.version_probe as version_probe
+    probed = []
+    monkeypatch.setattr(
+        version_probe, 'irc_version_banner',
+        lambda host, port, **kwargs: probed.append((host, port)) or '',
+    )
+
+    scanner._apply_followups({
+        'host': '10.0.0.5', 'port': 6667, 'protocol': 'tcp',
+        'name': 'irc', 'product': 'UnrealIRCd', 'version': '3.2.8.1',
+    })
+
+    assert probed == []
+
+
 def test_followup_refuses_an_http_probe_on_a_service_nmap_named():
     # ssh is a service nmap identified specifically, so an HTTP probe is still refused on it.
     scanner = NetworkScanner(['10.0.0.5'], 1)
