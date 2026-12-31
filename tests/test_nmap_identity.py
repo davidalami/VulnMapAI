@@ -26,6 +26,47 @@ def test_refine_http_and_gitea_from_fingerprint_evidence():
     assert version is None
 
 
+def test_refine_recovers_unrealircd_version_from_registration_numerics():
+    # nmap names the product but leaves the version empty; the version is only in the
+    # IRC welcome numerics, which land in the evidence.
+    evidence = (
+        ':irc.TestIRC.net 002 vmscan :Your host is irc.TestIRC.net, '
+        'running version Unreal3.2.8.1\n'
+        ':irc.TestIRC.net 004 vmscan irc.TestIRC.net Unreal3.2.8.1 iowghraAs'
+    )
+    name, product, version = refine_service_identity('irc', 'UnrealIRCd', None, evidence)
+    assert name == 'irc'
+    assert product == 'UnrealIRCd'
+    assert version == '3.2.8.1'
+
+
+def test_refine_names_unrealircd_when_nmap_gave_no_product():
+    name, product, version = refine_service_identity(
+        'irc', None, None, 'running version Unreal3.2.8.1.')
+    assert product == 'UnrealIRCd'
+    assert version == '3.2.8.1'
+
+
+def test_refine_recovers_mysql_version_from_evidence():
+    name, product, version = refine_service_identity(
+        'mysql', 'MySQL', None, 'Version: 5.5.62-0ubuntu0.14.04.1')
+    assert version == '5.5.62-0ubuntu0.14.04.1'
+
+
+def test_refine_does_not_invent_a_version_without_evidence():
+    # A MySQL that refuses the connection (host-not-allowed) exposes no version; none is
+    # fabricated from an unrelated number in the error.
+    name, product, version = refine_service_identity(
+        'mysql', 'MySQL', None, "Host 'pop-os' is not allowed to connect")
+    assert version is None
+
+
+def test_refine_keeps_an_nmap_reported_version():
+    name, product, version = refine_service_identity(
+        'ftp', 'ProFTPD', '1.3.5', 'running version Unreal3.2.8.1')
+    assert version == '1.3.5'
+
+
 def test_nmap_importer_applies_refinement_on_mislabeled_http_port():
     out = NMAP_IMPORTER['parse'](GITEA_PORT_SNIPPET, '2026-12-28T00:00:00Z')
     service = next(record for record in out['records'] if record['type'] == 'service')
