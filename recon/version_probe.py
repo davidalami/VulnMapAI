@@ -32,7 +32,8 @@ def _is_throttled(text: str) -> bool:
 
 
 def irc_version_banner(host, port, timeout: float = 6.0, opener=socket.create_connection,
-                       retries: int = 2, backoff: float = 6.0, sleeper=time.sleep) -> str:
+                       retries: int = 2, backoff: float = 6.0, sleeper=time.sleep,
+                       clock=time.monotonic) -> str:
     """
     Registers a throwaway IRC user and returns the server's welcome numerics as text.
 
@@ -53,13 +54,14 @@ def irc_version_banner(host, port, timeout: float = 6.0, opener=socket.create_co
         retries (int): Extra attempts after a throttle or an empty reply.
         backoff (float): Base seconds to wait before a retry; it grows each attempt.
         sleeper: Sleep function, injected by tests so backoff costs no real time.
+        clock: Monotonic clock, injected by tests to drive the overall read deadline.
 
     Returns:
         str: The decoded server reply, or '' when nothing could be read.
     """
     text = ''
     for attempt in range(retries + 1):
-        text = _irc_probe_once(host, port, timeout, opener)
+        text = _irc_probe_once(host, port, timeout, opener, clock)
         if _has_version_numerics(text):
             return text
         # Retry only when waiting could help: the server throttled us, or said nothing at
@@ -72,7 +74,7 @@ def irc_version_banner(host, port, timeout: float = 6.0, opener=socket.create_co
     return text
 
 
-def _irc_probe_once(host, port, timeout: float, opener) -> str:
+def _irc_probe_once(host, port, timeout: float, opener, clock=time.monotonic) -> str:
     """One registration attempt; returns the decoded reply or '' on any error."""
     nick = 'vmscan'
     greeting = f"NICK {nick}\r\nUSER {nick} 0 * :{nick}\r\n".encode('ascii', 'ignore')
@@ -80,11 +82,30 @@ def _irc_probe_once(host, port, timeout: float, opener) -> str:
         sock = opener((str(host), int(port)), timeout=timeout)
     except (OSError, ValueError, OverflowError):
         return ''
-    data = b''
+    # Setting the timeout or sending the greeting can fail when the peer resets a connection
+    # it just accepted. Contain it here so an optional probe failure adds no evidence rather
+    # than escaping into the scan loop and discarding the host's other results.
     try:
         sock.settimeout(timeout)
         sock.sendall(greeting)
+    except OSError:
+        _quit_and_close(sock)
+        return ''
+    # A server that drips bytes just inside the per-recv timeout would otherwise reset the
+    # deadline on every chunk and hold the synchronous scan for as long as it liked, so bound
+    # the whole read by one budget, not just each recv.
+    deadline = clock() + timeout if timeout and timeout > 0 else None
+    data = b''
+    try:
         while len(data) < _MAX_BANNER_BYTES:
+            if deadline is not None:
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    break
+                try:
+                    sock.settimeout(min(timeout, remaining))
+                except OSError:
+                    break
             try:
                 chunk = sock.recv(4096)
             except OSError:
@@ -99,15 +120,20 @@ def _irc_probe_once(host, port, timeout: float, opener) -> str:
             if b' 004 ' in data or b' 002 ' in data or b' 351 ' in data:
                 break
     finally:
-        try:
-            sock.sendall(b'QUIT\r\n')
-        except OSError:
-            pass
-        try:
-            sock.close()
-        except OSError:
-            pass
+        _quit_and_close(sock)
     return data.decode('utf-8', 'replace')
+
+
+def _quit_and_close(sock) -> None:
+    """Best-effort QUIT and close; never raises, so cleanup cannot break a probe."""
+    try:
+        sock.sendall(b'QUIT\r\n')
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
 
 
 def _answer_ping(sock, chunk: bytes) -> None:

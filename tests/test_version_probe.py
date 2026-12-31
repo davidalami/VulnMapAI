@@ -105,3 +105,63 @@ def test_irc_version_banner_does_not_retry_a_non_throttled_other_service():
 
     assert '220 some-ftp-server ready' in out
     assert len(calls) == 1  # one attempt only
+
+
+def test_irc_version_banner_contains_a_send_failure():
+    # A peer that resets the connection after accepting it makes sendall raise; the probe must
+    # fail closed to '' and close the socket, never letting the error escape into the scan.
+    class ResetOnSend:
+        def __init__(self):
+            self.closed = False
+
+        def settimeout(self, _timeout):
+            pass
+
+        def sendall(self, _data):
+            raise ConnectionResetError('peer reset')
+
+        def recv(self, _size):
+            return b''
+
+        def close(self):
+            self.closed = True
+
+    sock = ResetOnSend()
+    out = irc_version_banner('10.0.0.5', 6667, opener=_opener_for(sock),
+                             retries=0, sleeper=lambda _s: None)
+    assert out == ''
+    assert sock.closed is True
+
+
+def test_irc_version_banner_stops_at_the_overall_read_deadline():
+    # A server that keeps dribbling a byte at a time (never the numerics) must not hold the
+    # probe past its budget just because each individual recv succeeds inside the timeout.
+    class DripSocket:
+        def __init__(self):
+            self.recv_calls = 0
+            self.closed = False
+
+        def settimeout(self, _timeout):
+            pass
+
+        def sendall(self, _data):
+            pass
+
+        def recv(self, _size):
+            self.recv_calls += 1
+            return b'x'
+
+        def close(self):
+            self.closed = True
+
+    sock = DripSocket()
+    ticks = {'t': 0.0}
+
+    def clock():  # advances 2s per call; with timeout=6 the deadline falls after a few reads
+        ticks['t'] += 2.0
+        return ticks['t']
+
+    out = irc_version_banner('10.0.0.5', 6667, opener=_opener_for(sock), timeout=6.0,
+                             retries=0, clock=clock, sleeper=lambda _s: None)
+    assert sock.recv_calls < 10  # stopped well short of the 8 KiB byte cap (~thousands of reads)
+    assert 'Unreal' not in out

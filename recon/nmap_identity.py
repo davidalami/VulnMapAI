@@ -24,7 +24,12 @@ _PRODUCT_MARKERS = (
 # reads; a MySQL/MariaDB greeting or mysql-info line carries a dotted version. The first
 # capture group is the version.
 _UNREAL_VERSION = re.compile(r'Unreal([0-9][0-9A-Za-z.]*)', re.I)
-_SQL_VERSION = re.compile(r'\b(\d+\.\d+\.\d+[0-9A-Za-z.\-]*)')
+# A dotted number alone is ambiguous: a host-not-allowed error ("Host '192.0.2.10' is not
+# allowed to connect to this MySQL server") carries an IPv4 address, not a version. Accept a
+# version only with version-specific context: a "Version:" label (mysql-info), or a greeting
+# build string whose "-" build suffix an IP never has (e.g. "5.5.62-0ubuntu0.14.04.1").
+_SQL_LABELLED_VERSION = re.compile(r'version[:\s]+(\d+\.\d+\.\d+[0-9A-Za-z.\-]*)', re.I)
+_SQL_GREETING_VERSION = re.compile(r'\b(\d+\.\d+\.\d+-[0-9A-Za-z][0-9A-Za-z.\-]*)')
 
 
 def _version_from_evidence(product, evidence):
@@ -42,7 +47,7 @@ def _version_from_evidence(product, evidence):
     if match:
         return 'UnrealIRCd', match.group(1).strip('.')
     if product and re.search(r'mysql|mariadb', product, re.I):
-        match = _SQL_VERSION.search(evidence)
+        match = _SQL_LABELLED_VERSION.search(evidence) or _SQL_GREETING_VERSION.search(evidence)
         if match:
             return None, match.group(1)
     return None, None

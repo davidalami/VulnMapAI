@@ -61,6 +61,23 @@ def test_refine_does_not_invent_a_version_without_evidence():
     assert version is None
 
 
+def test_refine_does_not_read_a_client_ip_as_the_mysql_version():
+    # The host-not-allowed error carries the client's IPv4 address; its dotted number must
+    # not be stored as the server version.
+    name, product, version = refine_service_identity(
+        'mysql', 'MySQL', None,
+        "Host '192.0.2.10' is not allowed to connect to this MySQL server")
+    assert version is None
+
+
+def test_refine_recovers_mysql_version_from_a_greeting_build_string():
+    # A protocol greeting carries the version with a distro build suffix and no label; the
+    # "-" build tag distinguishes it from a bare IPv4.
+    name, product, version = refine_service_identity(
+        'mysql', 'MySQL', None, 'J\x00\x00\x005.5.62-0ubuntu0.14.04.1\x00')
+    assert version == '5.5.62-0ubuntu0.14.04.1'
+
+
 def test_refine_keeps_an_nmap_reported_version():
     name, product, version = refine_service_identity(
         'ftp', 'ProFTPD', '1.3.5', 'running version Unreal3.2.8.1')
