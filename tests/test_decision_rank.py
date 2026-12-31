@@ -531,7 +531,7 @@ def test_wait_for_auxiliary_stops_when_the_job_finishes_without_a_session():
     assert manager._wait_for_auxiliary(7, {'3'}, timeout=0, delay=0) is False
 
 
-def test_preferred_payloads_assume_x64_and_skip_unusable_ones():
+def test_preferred_payloads_prefer_self_contained_commands_and_skip_unusable_ones():
     offered = [
         'cmd/linux/ftp/aarch64/exec',
         'cmd/unix/adduser',
@@ -544,19 +544,134 @@ def test_preferred_payloads_assume_x64_and_skip_unusable_ones():
 
     preferred = _preferred_payloads(offered)
 
-    # x64 first (either spelling), architecture-neutral next, x86 last; other-arch
-    # and sessionless payloads are never offered.
+    # Self-contained cmd/unix payloads first (they need nothing configured), then native
+    # x64. Dropped entirely: sessionless (adduser), other-arch (aarch64), and Fetch
+    # payloads (cmd/<os>/ftp/...) whose FETCH_SRVHOST this path never sets.
     assert preferred == [
-        'cmd/linux/ftp/x64/meterpreter/reverse_tcp',
-        'linux/x86_64/meterpreter/reverse_tcp',
         'cmd/unix/bind_netcat',
         'cmd/unix/reverse_ruby',
-        'cmd/linux/ftp/x86/meterpreter/reverse_tcp',
+        'linux/x86_64/meterpreter/reverse_tcp',
+    ]
+
+
+def test_preferred_payloads_order_command_tier_by_reliable_interpreter():
+    # Metasploit offers these alphabetically, which puts exotic interpreters first; the
+    # bounded budget should reach perl/python/a shell before awk or busybox telnetd.
+    offered = [
+        'cmd/unix/bind_awk',
+        'cmd/unix/bind_aws_instance_connect',
+        'cmd/unix/bind_busybox_telnetd',
+        'cmd/unix/bind_perl',
+        'cmd/unix/reverse_python',
+        'cmd/unix/reverse_bash',
+    ]
+
+    preferred = _preferred_payloads(offered)
+
+    # perl, python, bash lead; the unreliable ones trail in their offered order.
+    assert preferred[:3] == [
+        'cmd/unix/bind_perl',
+        'cmd/unix/reverse_python',
+        'cmd/unix/reverse_bash',
+    ]
+    assert preferred[3:] == [
+        'cmd/unix/bind_awk',
+        'cmd/unix/bind_aws_instance_connect',
+        'cmd/unix/bind_busybox_telnetd',
+    ]
+
+
+def test_preferred_payloads_fall_back_to_native_arch_when_no_command_payload():
+    # A memory-corruption exploit offers only native payloads; x64 still leads, x86 trails.
+    offered = [
+        'linux/x86/meterpreter/reverse_tcp',
+        'linux/x64/meterpreter/reverse_tcp',
+    ]
+
+    assert _preferred_payloads(offered) == [
+        'linux/x64/meterpreter/reverse_tcp',
+        'linux/x86/meterpreter/reverse_tcp',
     ]
 
 
 def test_derive_lhost_uses_the_route_to_the_target():
     assert _derive_lhost('127.0.0.1') == '127.0.0.1'
+
+
+class _ScriptedConsole:
+    """Replays canned read() answers; is_busy() falls back to the last answer's flag."""
+
+    def __init__(self, answers):
+        self._answers = list(answers)
+        self._last_busy = False
+
+    def read(self):
+        answer = self._answers.pop(0) if self._answers else {'data': '', 'busy': False}
+        self._last_busy = bool(answer.get('busy'))
+        return answer
+
+    def is_busy(self):
+        return self._last_busy
+
+
+def test_read_console_keeps_reading_through_a_busy_quiet_pause():
+    # The module prints, then sleeps (busy but silent) longer than three reads, then opens the
+    # session. The old idle-only stop tore the console down during the sleep; now a busy
+    # console is never treated as finished.
+    manager = ExploitManager()
+    console = _ScriptedConsole([
+        {'data': '[*] Trying to register a new IRC user\n', 'busy': True},
+        {'data': '', 'busy': True},
+        {'data': '', 'busy': True},
+        {'data': '', 'busy': True},
+        {'data': '', 'busy': True},
+        {'data': '[*] Command shell session 1 opened\n', 'busy': True},
+        {'data': '', 'busy': False},
+        {'data': '', 'busy': False},
+        {'data': '', 'busy': False},
+    ])
+
+    out = manager._read_console(console, settle=0, until_idle=True)
+
+    assert 'session 1 opened' in out
+
+
+def test_read_console_stops_once_idle_and_not_busy():
+    manager = ExploitManager()
+    console = _ScriptedConsole([
+        {'data': '[*] Exploit completed\n', 'busy': False},
+        {'data': '', 'busy': False},
+        {'data': '', 'busy': False},
+        {'data': '', 'busy': False},
+        {'data': 'should not be read', 'busy': False},
+    ])
+
+    out = manager._read_console(console, settle=0, until_idle=True)
+
+    assert 'Exploit completed' in out
+    assert 'should not be read' not in out
+
+
+def test_read_console_uses_is_busy_when_the_read_omits_the_flag():
+    # Some RPC builds return no 'busy' key on read(); the console's is_busy() stands in.
+    manager = ExploitManager()
+
+    class _NoBusyKeyConsole:
+        def __init__(self):
+            self._reads = 0
+
+        def read(self):
+            self._reads += 1
+            if self._reads == 1:
+                return {'data': '[*] working\n'}
+            return {'data': ''}
+
+        def is_busy(self):
+            # Busy for the first few silent reads, then done.
+            return self._reads < 4
+
+    out = manager._read_console(_NoBusyKeyConsole(), settle=0, until_idle=True)
+    assert 'working' in out
 
 
 class _RecordingModule(_FakeModule):
@@ -748,7 +863,7 @@ def test_a_session_still_wins_over_a_later_failure(monkeypatch):
     assert 'should not be reached' not in runs[0].detail
 
 
-def test_apply_exploits_tries_x64_first_and_sets_derived_lhost(monkeypatch):
+def test_apply_exploits_prefers_self_contained_command_payload_and_sets_derived_lhost(monkeypatch):
     manager = ExploitManager()
     manager.capture_transcript = False
     module = _RecordingModule({'RHOSTS': None, 'RPORT': None})
@@ -765,7 +880,9 @@ def test_apply_exploits_tries_x64_first_and_sets_derived_lhost(monkeypatch):
 
     assert runs[0].session is True
     tried = module.payloads_tried[0]
-    assert tried.modulename == 'cmd/linux/ftp/x64/meterpreter/reverse_tcp'
+    # The Fetch payload (cmd/linux/ftp/...) is dropped; the self-contained cmd/unix payload
+    # that a command backdoor can actually run is tried instead.
+    assert tried.modulename == 'cmd/unix/bind_netcat'
     # LHOST is a payload option: it is configured on the payload object (whose options
     # execute() merges), never on the exploit module, whose setter would reject it.
     assert tried.values['LHOST'] == '127.0.0.1'
