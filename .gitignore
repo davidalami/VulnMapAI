@@ -12,5 +12,6 @@ __pycache__/
 report/engage-db.json
 report/engage-db.json.corrupt-*
 report/settings.json
+report/*/
 ui/node_modules/
 ui/dist/
